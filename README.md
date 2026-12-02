@@ -45,6 +45,13 @@ HOST=127.0.0.1 PORT=8091 DATA_DIR=./data python server/app.py
 
 Dann `http://localhost:8091` öffnen.
 
+## Demodaten
+
+Zum Ausprobieren liegt in [demo/kontor-demo.json](demo/kontor-demo.json) ein erfundener Haushalt: sechs Konten,
+rund 1.200 Buchungen von Januar 2025 bis November 2026, ETF-Sparplan, Verträge und ein Autokredit.
+In Kontor unter **Konten & Daten → Backup wiederherstellen** laden. Das ersetzt alle vorhandenen Daten, also nur in
+einer leeren Instanz (z. B. mit eigenem `DATA_DIR`). `python demo/make_demo.py` erzeugt die Datei neu.
+
 ## Datenschutz
 
 Keine Telemetrie, keine externen Skripte oder Schriften. Nach außen gehen nur der FinTS-Abruf zur eigenen Bank
