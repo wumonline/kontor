@@ -231,6 +231,25 @@ def _dialog_broken(e, msgs):
     return any(m.startswith(('9800', '9010', '9999')) for m in msgs) or 'did not contain a response' in t or 'dialog' in t.lower()
 
 
+def _log_internal(client):
+    """python-fints verschluckt die Antworten bei internen Schritten (System-ID holen, Dialog öffnen).
+    Lehnt die Bank dort ab, bleibt nur „Could not find system_id“. Diese Antworten zusätzlich loggen."""
+    from fints.segments.dialog import HIRMG2, HIRMS2
+    orig = client.process_response_message
+
+    def wrapped(dialog, message, internal_send=True):
+        if internal_send:
+            try:
+                for seg in list(message.find_segments(HIRMG2)) + list(message.find_segments(HIRMS2)):
+                    for r in seg.responses:
+                        lvl = logging.INFO if r.code[:1] in ('0', '1') else logging.WARNING
+                        _flog.log(lvl, 'Init response: %s - %s', r.code, r.text)
+            except Exception:
+                pass
+        return orig(dialog, message, internal_send=internal_send)
+    client.process_response_message = wrapped
+
+
 def _open(s, client):
     client.__enter__()
     if client.init_tan_response:
@@ -260,6 +279,7 @@ def run(s, cfg, pin, state_dir):
             kwargs['from_data'] = blob
         client = FinTS3PinTanClient(cfg['blz'], cfg['login'], pin, cfg['url'], **kwargs)
         pin = None
+        _log_internal(client)
 
         # TAN-Verfahren: gemerktes, vorgegebenes, einziges, oder die App fragt
         s.step('Frage TAN-Verfahren ab …')
@@ -353,6 +373,10 @@ def run(s, cfg, pin, state_dir):
 def _friendly(e, msgs=()):
     name, text = type(e).__name__, str(e)
     bank = _bank_text(msgs)
+    if 'system_id' in text:
+        return ('Die Bank hat die Anmeldung abgelehnt' + (f'. Meldung der Bank: {bank[:400]}' if bank else
+                ' (keine Begründung). Häufige Gründe: falscher Anmeldename (VR-NetKey oder Alias), falsche PIN, '
+                'gesperrter Online-Zugang oder die FinTS-Produkt-ID ist bei dieser Bank noch nicht freigeschaltet.'))
     if 'did not contain a response' in text and bank:
         return f'Die Bank hat den Abruf abgelehnt. Meldung der Bank: {bank[:400]}'
     if 'PIN' in name or re.search(r'\bPIN\b.*(falsch|ungültig|wrong)', text, re.I):

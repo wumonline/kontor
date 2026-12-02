@@ -260,6 +260,9 @@ tr.picked td { background: var(--accent-soft); }
 .selbar input[type="text"] { width: 180px; }
 tr.grp td { background: var(--bg); font-weight: 600; font-size: 0.857rem; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
 tr.grp td.num { text-transform: none; letter-spacing: 0; color: var(--fg); }
+tr.txgrp td { text-transform: none; letter-spacing: 0; font-size: 0.929rem; color: var(--fg); }
+tr.txgrp .grp-tog { padding: 0 6px; }
+#tx-stats.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
 .rates td input { width: 100%; }
 .ed input[aria-invalid="true"] { border-color: var(--minus); background: var(--warn-soft); }
 .missing-note { color: var(--minus); font-size: 0.929rem; }
@@ -1338,7 +1341,8 @@ function allCategories() {
 /* Ausgeblendete Reihen im Monatsdiagramm der Übersicht (pro Browser) */
 const CHART_HIDE_KEY = 'kontor-monat-aus';
 const chartHidden = (() => { try { return new Set(JSON.parse(localStorage.getItem(CHART_HIDE_KEY)) || []); } catch (e) { return new Set(); } })();
-const UI = { ovGroup: (() => { try { return localStorage.getItem('kontor-ovgroup') || 'type'; } catch (err) { return 'type'; } })(), sel: new Set(), lastSel: null, coPer: (() => { try { return localStorage.getItem('fm-coper') || 'month'; } catch (err) { return 'month'; } })(), year: null, f: { acct: '', month: '', cat: '', tag: '', q: '' }, limit: 150, pending: null, open: {}, catTab: 'report', catQ: '', sim: {},
+const UI = { txGroup: (() => { try { return localStorage.getItem('kontor-txgroup') || ''; } catch (err) { return ''; } })(), grpClosed: new Set(),
+  txStats: (() => { try { return localStorage.getItem('kontor-txstats') === '1'; } catch (err) { return false; } })(), ovGroup: (() => { try { return localStorage.getItem('kontor-ovgroup') || 'type'; } catch (err) { return 'type'; } })(), sel: new Set(), lastSel: null, coPer: (() => { try { return localStorage.getItem('fm-coper') || 'month'; } catch (err) { return 'month'; } })(), year: null, f: { acct: '', month: '', cat: '', tag: '', q: '' }, limit: 150, pending: null, open: {}, catTab: 'report', catQ: '', sim: {},
   exp: { kind: 'tx', year: '', acct: '', format: 'de', splits: false, inactive: true } };
 const NOFILTER = () => ({ acct: '', month: '', cat: '', tag: '', q: '', kind: '' });
 /* Filter nach Art wie in der Übersicht: Einnahmen, Ausgaben, Gespart, Getilgt; „savetilg“ = Gespart und getilgt (lila Balken) */
@@ -4128,29 +4132,31 @@ function overviewAccounts(accts) {
   return `<div class="panel"><div class="row spread"><h2>Konten</h2>${seg}</div>${hint}<div class="table-wrap"><table><tbody>${body}</tbody></table></div>`;
 }
 const MONTH_SERIES = [['in', 'Einnahmen', 'var(--pos)'], ['out', 'Ausgaben', 'var(--minus)'], ['save', 'Gespart und getilgt', 'var(--c7)']];
-function monthChart(inc, out, sav) {
+function monthChart(inc, out, sav, opt) {
   const W = 720, H = 220, L = 70, B = 24, T = 10;
-  sav = sav || Array(12).fill(0);
+  const periods = (opt && opt.periods) || MONTHS.map((m, i) => ({ key: `${UI.year}-${String(i + 1).padStart(2, '0')}`, label: m }));
+  const n = periods.length, jumpAttr = opt && opt.keep ? 'data-kindkeep' : 'data-kindjump', every = n > 16 ? Math.ceil(n / 12) : 1;
+  sav = sav || Array(n).fill(0);
   // Nur eingeblendete Reihen zeichnen; die Achse richtet sich nach ihnen
   const data = { in: inc, out, save: sav.map(v => Math.max(0, v)) }, raw = { in: inc, out, save: sav };
   const ser = MONTH_SERIES.filter(([k]) => !chartHidden.has(k));
   const max = Math.max(1, ...ser.flatMap(([k]) => data[k]));
   const step = niceStep(max / 4), top = Math.ceil(max / step) * step;
   const y = v => T + (H - T - B) * (1 - v / top);
-  const cw = (W - L) / 12, bw = Math.min(18, cw / (ser.length + 1)), gap = 2;
+  const cw = (W - L) / n, bw = Math.min(18, cw / (ser.length + 1)), gap = Math.min(2, bw / 4);
   let g = '';
   for (let v = 0; v <= top + 1; v += step) g += `<line class="grid" x1="${L}" x2="${W}" y1="${y(v)}" y2="${y(v)}"/><text x="${L - 8}" y="${y(v) + 4}" text-anchor="end">${EUR.format(v / 100).replace(/,00\s?€/, ' €')}</text>`;
   let bars = '';
-  for (let m = 0; m < 12; m++) {
-    const x = L + m * cw + cw / 2;
+  for (let m = 0; m < n; m++) {
+    const x = L + m * cw + cw / 2, pl = periods[m].label;
     const x0 = x - (ser.length * bw + (ser.length - 1) * gap) / 2;
     ser.forEach(([k, l], i) => {
       const v = data[k][m];
       // Klick öffnet die Buchungen dieses Monats und dieser Art; unsichtbare Fläche über die ganze Höhe, damit auch kleine Balken treffbar sind
-      const mon = `${UI.year}-${String(m + 1).padStart(2, '0')}`, xb = (x0 + i * (bw + gap)).toFixed(1);
-      bars += `<a href="#buchungen" class="mbar" data-kindjump="${k === 'save' ? 'savetilg' : k}" data-kindmonth="${mon}" aria-label="${MONTHS[m]} ${l} ${money(raw[k][m])}, Buchungen anzeigen"><rect class="hit" x="${xb}" y="${T}" width="${bw}" height="${y(0) - T}"/><rect class="${k}" x="${xb}" y="${y(v)}" width="${bw}" height="${y(0) - y(v)}" rx="2"/><title>${MONTHS[m]} ${l} ${money(raw[k][m])} · Klick zeigt die Buchungen</title></a>`;
+      const mon = periods[m].key, xb = (x0 + i * (bw + gap)).toFixed(1);
+      bars += `<a href="#buchungen" class="mbar" ${jumpAttr}="${k === 'save' ? 'savetilg' : k}" data-kindmonth="${mon}" aria-label="${esc(pl)} ${l} ${money(raw[k][m])}, Buchungen anzeigen"><rect class="hit" x="${xb}" y="${T}" width="${bw}" height="${y(0) - T}"/><rect class="${k}" x="${xb}" y="${y(v)}" width="${bw}" height="${y(0) - y(v)}" rx="2"/><title>${esc(pl)} ${l} ${money(raw[k][m])} · Klick zeigt die Buchungen</title></a>`;
     });
-    bars += `<text x="${x}" y="${H - 6}" text-anchor="middle">${MONTHS[m]}</text>`;
+    if (m % every === 0) bars += `<text x="${x}" y="${H - 6}" text-anchor="middle">${esc(pl)}</text>`;
   }
   return `<svg class="chart" viewBox="0 0 ${W} ${H}" width="100%" style="min-width:520px" role="img" aria-label="Einnahmen und Ausgaben pro Monat">${g}${bars}</svg>`;
 }
@@ -4203,6 +4209,83 @@ function emptyState() {
     <a class="btn" href="#import">Zum Import</a></div>`;
 }
 
+/* Umbuchung zwischen eigenen Konten: verknüpft, mit Kategorie wie „Umbuchung“ oder ein Split nur aus Umbuchungen */
+function isXferTx(t) {
+  if (t.transfer && t.transfer !== t.acct) return true;
+  if (t.splits && t.splits.length) return t.splits.every(x => x.transfer || (x.category && XFER_ONLY.test(x.category)));
+  return !!(t.category && XFER_ONLY.test(t.category));
+}
+
+/* ---------- Buchungen gruppieren ---------- */
+const TX_GROUPS = { '': 'Nicht gruppieren', cat: 'Nach Kategorie', top: 'Nach Oberkategorie', day: 'Nach Tag', month: 'Nach Monat', payee: 'Nach Empfänger' };
+const WEEKDAYS = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
+function txGroupKey(t, mode) {
+  if (mode === 'day') return t.date;
+  if (mode === 'month') return t.date.slice(0, 7);
+  if (mode === 'payee') return displayPayee(t) || '–';
+  if (t.transfer === t.acct) return 'Eröffnungssaldo';
+  if (t.transfer) return 'Umbuchungen';
+  if (t.splits && t.splits.length) return 'Split-Buchungen';
+  const c = t.category || 'Ohne Kategorie';
+  return mode === 'top' ? c.split(':')[0] : c;
+}
+function txGroupLabel(k, mode) {
+  if (mode === 'day') { const d = new Date(k + 'T12:00:00'); return `${WEEKDAYS[d.getDay()]} ${dDE(k)}`; }
+  if (mode === 'month') return `${MONTHS[+k.slice(5, 7) - 1]} ${k.slice(0, 4)}`;
+  return k;
+}
+/* Gruppen mit Anzahl und Summe; Tag und Monat absteigend, sonst nach Betrag (größter Umsatz zuerst) */
+function groupTx(list, mode) {
+  const m = new Map();
+  for (const t of list) { const k = txGroupKey(t, mode); let g = m.get(k); if (!g) m.set(k, g = { key: k, list: [], sum: 0, abs: 0 }); g.list.push(t); g.sum += t.amount; g.abs += Math.abs(t.amount); }
+  const gs = [...m.values()];
+  if (mode === 'day' || mode === 'month') gs.sort((a, b) => b.key.localeCompare(a.key));
+  else gs.sort((a, b) => b.abs - a.abs || a.key.localeCompare(b.key, 'de'));
+  return gs;
+}
+
+/* ---------- Statistik zu den gefilterten Buchungen ----------
+   Gezählt wie in der Übersicht: Umbuchungen zwischen eigenen Konten nicht, Sparen und Tilgung getrennt von den Ausgaben.
+   Anders als die Übersicht zählt sie alle Konten im Filter, auch inaktive. Bis 24 Monate je Monat, darüber je Jahr. */
+function txStatsPanel(list) {
+  if (!list.length) return '<div class="panel"><h2>Statistik</h2><p class="muted">Keine Buchungen für diesen Filter.</p></div>';
+  const ctx = wealthCtx(), byCat = {}, per = {};
+  let inc = 0, out = 0, sav = 0, til = 0, xn = 0;
+  const ds = list.map(t => t.date).sort(), first = ds[0], last = ds[ds.length - 1];
+  const nMonths = (+last.slice(0, 4) - +first.slice(0, 4)) * 12 + (+last.slice(5, 7) - +first.slice(5, 7)) + 1;
+  const byYear = nMonths > 24, keyOf = d => byYear ? d.slice(0, 4) : d.slice(0, 7);
+  for (const t of list) {
+    const pk = per[keyOf(t.date)] || (per[keyOf(t.date)] = { in: 0, out: 0, save: 0 });
+    for (const f of txParts(t, ctx)) {
+      if (f.kind === 'x') continue;
+      if (f.kind === 'save') { sav -= f.amount; pk.save -= f.amount; continue; }
+      if (f.kind === 'tilg') { til -= f.amount; pk.save -= f.amount; continue; }
+      if (f.cat && XFER_ONLY.test(f.cat)) { xn++; continue; }
+      if (f.amount >= 0) { inc += f.amount; pk.in += f.amount; }
+      else { out -= f.amount; pk.out -= f.amount; const c = f.cat || 'Ohne Kategorie'; byCat[c] = (byCat[c] || 0) - f.amount; }
+    }
+  }
+  // Lückenlose Zeitachse vom ersten bis zum letzten Monat bzw. Jahr
+  const periods = [];
+  if (byYear) for (let y = +first.slice(0, 4); y <= +last.slice(0, 4); y++) periods.push({ key: String(y), label: String(y) });
+  else { let y = +first.slice(0, 4), mo = +first.slice(5, 7); const multi = first.slice(0, 4) !== last.slice(0, 4);
+    for (let i = 0; i < nMonths; i++) { periods.push({ key: `${y}-${String(mo).padStart(2, '0')}`, label: MONTHS[mo - 1] + (multi ? ' ' + String(y).slice(2) : '') }); if (++mo > 12) { mo = 1; y++; } } }
+  const col = k => periods.map(p => (per[p.key] || {})[k] || 0);
+  const cats = Object.entries(byCat).sort((a, b) => b[1] - a[1]), top = cats.slice(0, 8), maxC = top.length ? top[0][1] : 1;
+  const rate = inc ? Math.round((inc - out) / inc * 100) : 0, span = first === last ? dDE(first) : `${dDE(first)} – ${dDE(last)}`;
+  const kpi = (label, v, cls, sub) => `<div class="kpi"><div class="label">${label}</div><div class="value num ${cls || ''}">${v}</div>${sub ? `<div class="sub muted">${sub}</div>` : ''}</div>`;
+  return `<div class="panel" id="tx-statspanel"><div class="row spread"><h2>Statistik zu den gefilterten Buchungen</h2><span class="muted">${list.length} Buchungen · ${span}</span></div>
+    <div class="kpis">
+      ${kpi('Einnahmen', money(inc), '')}${kpi('Ausgaben', money(out), '')}
+      ${kpi('Überschuss', money(inc - out), moneyCls(inc - out), inc ? `Sparquote ${rate} %` : '')}
+      ${sav ? kpi('Gespart', money(sav), moneyCls(sav), 'auf Spar-, Depot- und Rentenkonten') : ''}
+      ${til ? kpi('Getilgt', money(til), moneyCls(til), 'ohne Zinsen') : ''}
+    </div>
+    ${periods.length > 1 ? `<div class="table-wrap">${monthChart(col('in'), col('out'), col('save'), { periods, keep: true })}</div>` : ''}
+    ${top.length ? `<h2>Ausgaben nach Kategorie</h2><div>${top.map(([c, v]) => `<div class="cat-row"><span class="name">${c === 'Ohne Kategorie' ? '' : catIcon(c) + ' '}<a href="#buchungen" data-catkeep="${esc(c === 'Ohne Kategorie' ? '__none' : c)}" title="Nur diese Kategorie, übrige Filter bleiben">${esc(c)}</a></span><div class="bar"><span style="width:${(v / maxC * 100).toFixed(1)}%"></span></div><span class="num" style="text-align:right">${money(v)}</span></div>`).join('')}${cats.length > 8 ? `<p class="muted">und ${cats.length - 8} weitere Kategorien</p>` : ''}</div>` : ''}
+    <p class="muted">Gezählt wie in der Übersicht: Umbuchungen zwischen eigenen Konten nicht${xn ? `, auch nicht ${xn} mit einer Kategorie wie „Umbuchung“` : ''}; Sparen und Tilgung stehen nicht bei den Ausgaben. Ein Klick auf einen Balken oder eine Kategorie engt den Filter weiter ein.</p></div>`;
+}
+
 function currentTxList() {
   const f = UI.f, set = acctSet(f.acct);
   const kctx = f.kind ? wealthCtx() : null, kact = f.kind ? activeNames() : null;
@@ -4210,7 +4293,7 @@ function currentTxList() {
     (!f.kind || txKindMatch(t, f.kind, kctx, kact)) &&
     (!set || set.has(t.acct)) &&
     (!f.month || t.date.startsWith(f.month)) &&
-    (!f.cat || (f.cat === '__none' ? isUncategorized(t) : f.cat === '__xfer' ? (t.transfer && t.transfer !== t.acct) : f.cat === '__xhint' ? !!transferHint(t, UI.xidx || (UI.xidx = xferIndex())) : txInCat(t, f.cat))) &&
+    (!f.cat || (f.cat === '__none' ? isUncategorized(t) : f.cat === '__xfer' ? (t.transfer && t.transfer !== t.acct) : f.cat === '__noxfer' ? !isXferTx(t) : f.cat === '__xhint' ? !!transferHint(t, UI.xidx || (UI.xidx = xferIndex())) : txInCat(t, f.cat))) &&
     (!f.tag || (f.tag === '__none' ? !(t.tags || []).length : (t.tags || []).includes(f.tag))) &&
     (!f.q || (displayPayee(t) + ' ' + t.memo + ' ' + t.category + ' ' + (t.tags || []).join(' ') + ' ' + (t.amount / 100).toFixed(2).replace('.', ',')).toLowerCase().includes(f.q.toLowerCase())));
 }
@@ -4230,10 +4313,13 @@ Views.buchungen = () => {
   // Auswahl gilt nur für die gefilterten Buchungen
   const inList = new Set(list.map(t => t.id));
   for (const id of UI.sel) if (!inList.has(id)) UI.sel.delete(id);
-  UI.selOrder = list.slice(0, UI.limit).map(t => t.id);
+  const grouped = UI.txGroup ? groupTx(list, UI.txGroup) : null;
+  const open = grouped ? grouped.flatMap(g => UI.grpClosed.has(g.key) ? [] : g.list) : list;
+  const visible = open.slice(0, UI.limit), vis = new Set(visible);
+  UI.selOrder = visible.map(t => t.id);
   const nSel = UI.sel.size, allSel = nSel && nSel === list.length;
   const monthOpts = ys.map(y => `<optgroup label="${y}"><option value="${y}" ${f.month === y ? 'selected' : ''}>Ganzes Jahr ${y}</option>${MONTHS.map((m, i) => { const v = `${y}-${String(i + 1).padStart(2, '0')}`; return `<option value="${v}" ${f.month === v ? 'selected' : ''}>${m} ${y}</option>`; }).join('')}</optgroup>`).join('');
-  const rows = list.slice(0, UI.limit).map(t => {
+  const rowOf = t => {
     let catCell;
     if (t.splits && t.splits.length) catCell = `<span class="chip" title="${esc(t.splits.map(s => (s.transfer ? '→ ' + s.transfer : s.category || 'ohne') + ': ' + money(s.amount)).join('\n'))}">Split (${t.splits.length})</span>`;
     else if (t.transfer === t.acct) catCell = '<span class="chip">Eröffnungssaldo</span>';
@@ -4257,17 +4343,31 @@ Views.buchungen = () => {
     const on = UI.sel.has(t.id);
     return `<tr class="${t.date > TODAY ? 'future' : ''}${xr}${on ? ' picked' : ''}" data-row="${t.id}"><td class="sel"><input type="checkbox" data-txsel="${t.id}" ${on ? 'checked' : ''} aria-label="Buchung auswählen"></td><td class="num">${dDE(t.date)}</td><td>${esc(t.acct)}</td><td>${esc(displayPayee(t)) || '<span class="muted">–</span>'}${clip}${memo}${tags}</td><td>${catCell}</td><td class="r num ${moneyCls(t.amount)}">${money(t.amount)}</td>
       <td class="r"><button class="icon" data-edit="${t.id}" aria-label="Buchung bearbeiten" title="Bearbeiten">✎</button></td></tr>`;
-  }).join('');
+  };
+  let rows;
+  if (grouped) {
+    // Kopfzeile je Gruppe mit Anzahl und Summe; zugeklappte Gruppen zeigen nur die Kopfzeile
+    let lastShown = -1; grouped.forEach((g, i) => { if (g.list.some(t => vis.has(t))) lastShown = i; });
+    rows = grouped.map((g, i) => {
+      const closed = UI.grpClosed.has(g.key);
+      if (i > lastShown && !(closed && i <= lastShown + 1)) return '';
+      const ic = (UI.txGroup === 'cat' || UI.txGroup === 'top') && !/^(Ohne Kategorie|Umbuchungen|Split-Buchungen|Eröffnungssaldo)$/.test(g.key) ? catIcon(g.key) + ' ' : '';
+      return `<tr class="grp txgrp"><td colspan="5"><button type="button" class="icon grp-tog" data-grptoggle="${esc(g.key)}" aria-expanded="${!closed}" title="${closed ? 'Aufklappen' : 'Zuklappen'}">${closed ? '▸' : '▾'}</button> ${ic}${esc(txGroupLabel(g.key, UI.txGroup))} · ${g.list.length}</td><td class="r num ${moneyCls(g.sum)}">${money(g.sum)}</td><td></td></tr>`
+        + (closed ? '' : g.list.filter(t => vis.has(t)).map(rowOf).join(''));
+    }).join('');
+  } else rows = visible.map(rowOf).join('');
   return `
-    <div class="row spread"><h1>Buchungen</h1><div class="row"><button id="tx-export" title="Exportiert die gefilterten Buchungen">Als CSV exportieren</button><button data-print="1" title="Die gefilterten Buchungen drucken oder als PDF speichern">Drucken</button><button class="primary" id="tx-new">+ Neue Buchung</button></div></div>
+    <div class="row spread"><h1>Buchungen</h1><div class="row"><button id="tx-stats" class="${UI.txStats ? 'on' : ''}" aria-pressed="${!!UI.txStats}" title="Statistik wie in der Übersicht für die gefilterten Buchungen ein- oder ausblenden">📊 Statistik</button><button id="tx-export" title="Exportiert die gefilterten Buchungen">Als CSV exportieren</button><button data-print="1" title="Die gefilterten Buchungen drucken oder als PDF speichern">Drucken</button><button class="primary" id="tx-new">+ Neue Buchung</button></div></div>
+    ${UI.txStats ? txStatsPanel(list) : ''}
     <div class="panel">
       <div class="row">
         <select id="f-acct" aria-label="Konto oder Kontogruppe"><option value="">Alle Konten</option>${acctFilterOptions(f.acct)}</select>
         <select id="f-month" aria-label="Zeitraum"><option value="">Alle Zeiträume</option>${monthOpts}</select>
-        <select id="f-cat" aria-label="Kategorie"><option value="">Alle Kategorien</option><option value="__none" ${f.cat === '__none' ? 'selected' : ''}>Ohne Kategorie</option><option value="__xfer" ${f.cat === '__xfer' ? 'selected' : ''}>Nur Umbuchungen</option><option value="__xhint" ${f.cat === '__xhint' ? 'selected' : ''}>Mögliche Umbuchungen</option>${catFilterOptions(f.cat)}</select>
+        <select id="f-cat" aria-label="Kategorie"><option value="">Alle Kategorien</option><option value="__none" ${f.cat === '__none' ? 'selected' : ''}>Ohne Kategorie</option><option value="__xfer" ${f.cat === '__xfer' ? 'selected' : ''}>Nur Umbuchungen</option><option value="__noxfer" ${f.cat === '__noxfer' ? 'selected' : ''}>Ohne Umbuchungen</option><option value="__xhint" ${f.cat === '__xhint' ? 'selected' : ''}>Mögliche Umbuchungen</option>${catFilterOptions(f.cat)}</select>
         <select id="f-kind" aria-label="Art" title="Wie in der Übersicht gezählt: nur aktive Konten, ohne Umbuchungen zwischen eigenen Girokonten"><option value="">Alle Arten</option>${Object.entries(KIND_FILTERS).map(([k, l]) => `<option value="${k}" ${f.kind === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
         <select id="f-tag" aria-label="Tag"><option value="">Alle Tags</option><option value="__none" ${f.tag === '__none' ? 'selected' : ''}>Ohne Tag</option>${DB.tags.map(g => `<option ${g === f.tag ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select>
         <input id="f-q" type="search" placeholder="Suche (Empfänger, Memo, Tag, Betrag)" value="${esc(f.q)}" style="flex:1 1 200px">
+        <select id="f-group" aria-label="Gruppieren">${Object.entries(TX_GROUPS).map(([k, l]) => `<option value="${k}" ${(UI.txGroup || '') === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
         ${f.acct || f.month || f.cat || f.tag || f.q || f.kind ? '<button id="f-reset">Filter löschen</button>' : ''}
       </div>
       ${nSel ? selectionBar(list) : ''}
@@ -4282,7 +4382,7 @@ Views.buchungen = () => {
         <thead><tr><th class="sel"><input type="checkbox" id="sel-all" ${allSel ? 'checked' : ''} aria-label="Alle ${list.length} gefilterten Buchungen auswählen" title="Alle ${list.length} gefilterten Buchungen auswählen"></th><th>Datum</th><th>Konto</th><th>Empfänger / Memo</th><th>Kategorie</th><th class="r">Betrag</th><th></th></tr></thead>
         <tbody>${rows || '<tr><td colspan="7" class="muted">Keine Buchungen für diesen Filter.</td></tr>'}</tbody>
       </table></div>
-      ${list.length > UI.limit ? `<button id="more">Weitere ${Math.min(150, list.length - UI.limit)} anzeigen</button>` : ''}
+      ${open.length > UI.limit ? `<button id="more">Weitere ${Math.min(150, open.length - UI.limit)} anzeigen</button>` : ''}
     </div>`;
 };
 
@@ -5351,6 +5451,7 @@ document.addEventListener('change', e => {
   else if (t.id === 'sel-tagrm') { if (t.value) bulkTag(t.value, false); }
   else if (t.id === 'f-tag') { UI.f.tag = t.value; UI.limit = 150; render(); }
   else if (t.id === 'f-kind') { UI.f.kind = t.value; UI.limit = 150; render(); }
+  else if (t.id === 'f-group') { UI.txGroup = t.value; UI.grpClosed.clear(); UI.limit = 150; try { localStorage.setItem('kontor-txgroup', t.value); } catch (err) { } render(); }
   else if (t.dataset.catname) {
     const from = t.dataset.catname, to = t.value.trim();
     if (!to || to === from) { t.value = from; return; }
@@ -5820,6 +5921,11 @@ document.addEventListener('click', e => {
     return;
   }
   if (t.dataset.tagdelyes) { const n = deleteTag(t.dataset.tagdelyes); save(); render(); return toast(`Tag gelöscht${n ? ` und bei ${n} Buchungen entfernt` : ''}.`); }
+  if (t.id === 'tx-stats') { UI.txStats = !UI.txStats; try { localStorage.setItem('kontor-txstats', UI.txStats ? '1' : '0'); } catch (err) { } return render(); }
+  if (t.dataset.grptoggle != null) { const k = t.dataset.grptoggle; UI.grpClosed.has(k) ? UI.grpClosed.delete(k) : UI.grpClosed.add(k); return render(); }
+  // Aus der Statistik der Buchungsliste: Filter weiter einengen, die übrigen bleiben
+  if (t.dataset.kindkeep) { e.preventDefault(); Object.assign(UI.f, { kind: t.dataset.kindkeep, month: t.dataset.kindmonth || '' }); UI.limit = 150; return render(); }
+  if (t.dataset.catkeep) { e.preventDefault(); UI.f.cat = t.dataset.catkeep; UI.limit = 150; return render(); }
   if (t.dataset.kindjump) { UI.f = Object.assign(NOFILTER(), { kind: t.dataset.kindjump, month: t.dataset.kindmonth || '' }); UI.limit = 150; }
   else if (t.dataset.acct) { UI.f = Object.assign(NOFILTER(), { acct: t.dataset.acct }); }
   else if (t.dataset.catjump) { UI.f = Object.assign(NOFILTER(), { cat: t.dataset.catjump, month: t.dataset.catyear || '' }); UI.limit = 150; }
