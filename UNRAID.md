@@ -74,7 +74,10 @@ Abgelegte Kontoauszüge (PDF/CSV) sind nicht im Backup und müssen bei Bedarf ne
 Software-Kennung. Die Registrierung ist kostenlos (Antrag über die Website der Deutschen Kreditwirtschaft
 zum FinTS-Produktregistrierungsverfahren) und dauert einige Wochen. Ohne sie ist kein Abruf möglich:
 Die Bibliothek python-fints verlangt sie zwingend, und die App sperrt die Knöpfe mit einem Hinweis.
-Die Nummer im Container als `FINTS_PRODUCT_ID` eintragen.
+Die Nummer im Container als `FINTS_PRODUCT_ID` eintragen. Sie gilt nur für das eigene Produkt und darf nicht
+veröffentlicht werden; wer Kontor selbst baut, registriert sich selbst. Neue Nummern erreichen die Banken
+gesammelt einmal pro Woche und werden je nach Bank erst nach Tagen bis Wochen aktiv. Bis dahin kann ein Abruf
+scheitern, obwohl der Verbindungstest klappt. Die Antwortcodes der Bank stehen im Container-Log (`FinTS …`).
 
 Die Bank erkennt den Server nach dem ersten Abruf wieder (der Zustand liegt in `appdata/kontor/fints`).
 Eine erneute starke Freigabe verlangt sie dann typischerweise erst nach 90 Tagen.

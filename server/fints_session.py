@@ -13,8 +13,10 @@ das Gerät wiedererkennt und nicht bei jedem Abruf eine neue TAN verlangt.
 """
 import base64
 import hashlib
+import logging
 import os
 import re
+import sys
 import threading
 import time
 import uuid
@@ -26,6 +28,31 @@ KEEP_SECONDS = 15 * 60      # danach wird eine Sitzung aufgeräumt
 
 SESSIONS = {}
 LOCK = threading.Lock()
+
+# Antwortcodes der Bank (z. B. „9800 Dialog ungültig“) ins Container-Log schreiben und je Abruf sammeln,
+# damit Fehlermeldungen den eigentlichen Grund nennen. Nur INFO und höher: dort stehen Codes und Texte der Bank,
+# keine Nachrichteninhalte (die gibt python-fints erst auf DEBUG aus).
+_BANK_MSGS = {}   # Thread-ID -> Liste der Meldungen
+
+
+class _BankLog(logging.Handler):
+    def emit(self, record):
+        try:
+            msg = record.getMessage()
+        except Exception:
+            return
+        lst = _BANK_MSGS.get(record.thread)
+        if lst is not None and 'response' in msg.lower():
+            lst.append(re.sub(r'^\w+ response:\s*', '', msg).strip())
+
+
+_flog = logging.getLogger('fints')
+_flog.setLevel(logging.INFO)
+_flog.propagate = False
+_out = logging.StreamHandler(sys.stdout)
+_out.setFormatter(logging.Formatter('%(asctime)s FinTS %(message)s', '%Y-%m-%d %H:%M:%S'))
+_flog.addHandler(_out)
+_flog.addHandler(_BankLog())
 
 
 def available():
@@ -190,8 +217,36 @@ def _tx_row(t):
     }
 
 
+def _bank_text(msgs, codes=('9', '3')):
+    """Fehler- und Hinweismeldungen der Bank, ohne Doppelte, für die Anzeige"""
+    out = []
+    for m in msgs:
+        if m[:1] in codes and m not in out:
+            out.append(m)
+    return '; '.join(out[-4:])
+
+
+def _dialog_broken(e, msgs):
+    t = str(e)
+    return any(m.startswith(('9800', '9010', '9999')) for m in msgs) or 'did not contain a response' in t or 'dialog' in t.lower()
+
+
+def _open(s, client):
+    client.__enter__()
+    if client.init_tan_response:
+        _handle_tan(s, client, client.init_tan_response)
+
+
+def _close(client):
+    try:
+        client.__exit__(None, None, None)
+    except Exception:
+        client._standing_dialog = None
+
+
 def run(s, cfg, pin, state_dir):
     client = None
+    msgs = _BANK_MSGS[threading.get_ident()] = []
     try:
         from fints.client import FinTS3PinTanClient, NeedTANResponse
         os.makedirs(state_dir, exist_ok=True)
@@ -230,9 +285,8 @@ def run(s, cfg, pin, state_dir):
                 client.set_tan_medium(media[i if 0 <= i < len(media) else 0])
 
         result = {'mechanism': str(client.get_current_tan_mechanism() or ''), 'accounts': []}
-        with client:
-            if client.init_tan_response:
-                _handle_tan(s, client, client.init_tan_response)
+        _open(s, client)
+        try:
             s.step('Lese Konten …')
             accounts = _handle_tan(s, client, client.get_sepa_accounts())
             since = None
@@ -242,25 +296,41 @@ def run(s, cfg, pin, state_dir):
                 except ValueError:
                     since = None
             since = since or (date.today() - timedelta(days=90))
+
+            def fetch(acc, row):
+                s.step(f'Saldo {row["iban"] or row["number"]} …')
+                bal = _handle_tan(s, client, client.get_balance(acc))
+                if bal is not None:
+                    bd = getattr(bal, 'date', None)
+                    row['balance'] = {'amount': _money(getattr(bal, 'amount', None)),
+                                      'date': bd.isoformat() if hasattr(bd, 'isoformat') else date.today().isoformat()}
+                s.step(f'Umsätze {row["iban"] or row["number"]} seit {since:%d.%m.%Y} …')
+                txs = _handle_tan(s, client, client.get_transactions(acc, since, date.today()))
+                row['tx'] = [_tx_row(t) for t in (txs or [])]
+
             for acc in accounts:
                 row = {'iban': getattr(acc, 'iban', '') or '', 'number': getattr(acc, 'accountnumber', '') or '',
                        'bic': getattr(acc, 'bic', '') or '', 'balance': None, 'tx': [], 'error': None}
                 if s.mode == 'fetch':
-                    try:
-                        s.step(f'Saldo {row["iban"] or row["number"]} …')
-                        bal = _handle_tan(s, client, client.get_balance(acc))
-                        if bal is not None:
-                            bd = getattr(bal, 'date', None)
-                            row['balance'] = {'amount': _money(getattr(bal, 'amount', None)),
-                                              'date': bd.isoformat() if hasattr(bd, 'isoformat') else date.today().isoformat()}
-                        s.step(f'Umsätze {row["iban"] or row["number"]} seit {since:%d.%m.%Y} …')
-                        txs = _handle_tan(s, client, client.get_transactions(acc, since, date.today()))
-                        row['tx'] = [_tx_row(t) for t in (txs or [])]
-                    except (Cancelled, TimeoutError):
-                        raise
-                    except Exception as e:
-                        row['error'] = _friendly(e)
+                    for attempt in (1, 2):
+                        n0 = len(msgs)
+                        try:
+                            fetch(acc, row)
+                            break
+                        except (Cancelled, TimeoutError):
+                            raise
+                        except Exception as e:
+                            new = msgs[n0:]
+                            # Hat die Bank die Sitzung für ungültig erklärt, einmal neu verbinden und wiederholen
+                            if attempt == 1 and _dialog_broken(e, new):
+                                s.step('Die Bank hat die Sitzung beendet, verbinde neu …')
+                                _close(client)
+                                _open(s, client)
+                                continue
+                            row['error'] = _friendly(e, new)
                 result['accounts'].append(row)
+        finally:
+            _close(client)
         # Zustand ohne PIN merken (System-ID, TAN-Verfahren), damit die Bank das Gerät wiedererkennt
         try:
             with open(sf, 'wb') as f:
@@ -272,15 +342,19 @@ def run(s, cfg, pin, state_dir):
     except Cancelled:
         s.state, s.message, s.ask = 'error', 'Abgebrochen.', None
     except Exception as e:
-        s.state, s.message, s.ask = 'error', _friendly(e), None
+        s.state, s.message, s.ask = 'error', _friendly(e, msgs), None
     finally:
+        _BANK_MSGS.pop(threading.get_ident(), None)
         pin = None
         client = None
         s.updated = time.time()
 
 
-def _friendly(e):
+def _friendly(e, msgs=()):
     name, text = type(e).__name__, str(e)
+    bank = _bank_text(msgs)
+    if 'did not contain a response' in text and bank:
+        return f'Die Bank hat den Abruf abgelehnt. Meldung der Bank: {bank[:400]}'
     if 'PIN' in name or re.search(r'\bPIN\b.*(falsch|ungültig|wrong)', text, re.I):
         return 'Die Bank hat die PIN abgelehnt. Bitte prüfen. Achtung: nach mehreren Fehlversuchen sperrt die Bank den Zugang.'
     if isinstance(e, TimeoutError):
@@ -289,4 +363,5 @@ def _friendly(e):
         return 'Die Bank verlangt eine registrierte Produkt-ID (FINTS_PRODUCT_ID im Container eintragen).'
     if 'ConnectionError' in name or 'Timeout' in name or 'SSL' in name:
         return 'Die Bank war nicht erreichbar. Stimmt die FinTS-Adresse?'
-    return f'Die Bank hat den Abruf abgelehnt: {text[:300]}' if text else f'Fehler beim Abruf ({name}).'
+    extra = f' Meldung der Bank: {bank[:300]}' if bank else ''
+    return (f'Die Bank hat den Abruf abgelehnt: {text[:300]}' if text else f'Fehler beim Abruf ({name}).') + extra
