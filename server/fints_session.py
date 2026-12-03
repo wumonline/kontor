@@ -266,7 +266,8 @@ def _camt_rows(docs):
             tx = n.find('NtryDtls/TxDtls')
             # Gegenpartei: bei Abbuchung der Empfänger, bei Gutschrift der Zahler
             side = 'Cdtr' if debit else 'Dbtr'
-            payee = (txt(tx, f'RltdPties/{side}/Nm') or txt(tx, f'RltdPties/Ultmt{side}/Nm'))
+            payee = (txt(tx, f'RltdPties/{side}/Nm') or txt(tx, f'RltdPties/{side}/Pty/Nm')
+                     or txt(tx, f'RltdPties/Ultmt{side}/Nm') or txt(tx, f'RltdPties/Ultmt{side}/Pty/Nm'))
             iban = txt(tx, f'RltdPties/{side}Acct/Id/IBAN')
             purpose = ' '.join(e.text.strip() for e in (tx.findall('RmtInf/Ustrd') if tx is not None else [])
                                if e.text and e.text.strip())
@@ -279,6 +280,45 @@ def _camt_rows(docs):
             rows.append({'date': day, 'amount': cents, 'payee': payee or posting, 'memo': memo,
                          'iban': iban.replace(' ', ''), 'ref': ref})
     return rows
+
+
+_CAMT_URN = 'urn:iso:std:iso:20022:tech:xsd:camt.052.001.'
+
+
+def _camt_versions(client):
+    """camt.052-Versionen, die die Bank in HICAZS anbietet (neueste zuerst). python-fints fragt fest 001.02 an,
+    Atruvia-Banken lehnen das mit 9010 „camt-Nachricht nicht zugelassen“ ab."""
+    found = set()
+    try:
+        for seg in client.bpd.find_segments('HICAZS'):
+            found.update(re.findall(r'camt\.052\.001\.(\d{2})', repr(seg)))
+    except Exception:
+        pass
+    return [_CAMT_URN + v for v in sorted(found, reverse=True)] or [_CAMT_URN + '08', _CAMT_URN + '02']
+
+
+def _get_camt(client, acc, start, end):
+    """wie FinTS3Client.get_transactions_xml, aber mit den camt-Versionen der Bank"""
+    from fints.client import FinTS3Client
+    from fints.formals import SupportedMessageTypes
+    from fints.segments.statement import HKCAZ1
+    versions = _camt_versions(client)
+    _flog.info('FinTS: Abruf als camt (HKCAZ), Versionen %s', ', '.join(v.rsplit(':', 1)[-1] for v in versions))
+    with client._get_dialog() as dialog:
+        hkcaz = client._find_highest_supported_command(HKCAZ1)
+        return client._fetch_with_touchdowns(
+            dialog,
+            lambda touchdown: hkcaz(
+                account=hkcaz._fields['account'].type.from_sepa_account(acc),
+                all_accounts=False,
+                date_start=start,
+                date_end=end,
+                touchdown_point=touchdown,
+                supported_camt_messages=SupportedMessageTypes(versions),
+            ),
+            FinTS3Client._response_handler_get_transactions_xml,
+            'HICAZ',
+        )
 
 
 def _no_mt940(e):
@@ -297,6 +337,8 @@ def _bank_text(msgs, codes=('9', '3')):
 
 def _dialog_broken(e, msgs):
     t = str(e)
+    if any('camt' in m for m in msgs):
+        return False
     return any(m.startswith(('9800', '9010', '9999')) for m in msgs) or 'did not contain a response' in t or 'dialog' in t.lower()
 
 
@@ -400,8 +442,7 @@ def run(s, cfg, pin, state_dir):
                 except Exception as e:
                     if not _no_mt940(e):
                         raise
-                    _flog.info('FinTS: Bank ohne HKKAZ, Abruf als camt (HKCAZ)')
-                    res = _handle_tan(s, client, client.get_transactions_xml(acc, since, date.today()))
+                    res = _handle_tan(s, client, _get_camt(client, acc, since, date.today()))
                     booked = res[0] if isinstance(res, (tuple, list)) and res else []
                     row['tx'] = _camt_rows(booked)
 
