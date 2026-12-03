@@ -6,6 +6,9 @@ ARCHIVE_DIR    abgelegte Kontoauszüge, ein Unterordner je Konto.
 RECEIPT_DIR    Belege zu Buchungen (Rechnungen usw.), je Konto und Jahr ein Unterordner.
 TRASH_DIR      verworfene oder gelöschte Dateien; nichts wird hart gelöscht.
 
+Profile: Jede Anfrage setzt mit use() Eingangsordner und Datenordner ihres Profils (je Thread). Weitere Profile
+haben im Eingangsordner einen eigenen Unterordner (z. B. /eingang/mama mit eigener Inbox).
+
 Die Zuordnung selbst macht die App (gleiche Logik wie beim Import von Hand). Der Server listet, liefert,
 liest PDF-Text und verschiebt Dateien.
 """
@@ -13,6 +16,7 @@ import json
 import os
 import re
 import shutil
+import threading
 import time
 from datetime import datetime
 
@@ -25,23 +29,55 @@ IBAN_RE = re.compile(r'\b([A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){3,7}(?:[ ]?[A-Z0-9]{1
 DATE_RE = re.compile(r'\b(\d{1,2})\.(\d{1,2})\.(20\d\d)\b')
 
 
+_CTX = threading.local()
+_DEFAULT = {'drop': DROP_DIR, 'data': ''}
+
+
 def setup(data_dir):
-    global ARCHIVE_DIR, TRASH_DIR, RECEIPT_DIR
-    ARCHIVE_DIR = os.path.join(data_dir, 'kontoauszuege')
-    RECEIPT_DIR = os.path.join(data_dir, 'belege')
-    TRASH_DIR = os.path.join(data_dir, 'papierkorb')
+    _DEFAULT['data'] = data_dir
     try:
         os.makedirs(os.path.join(DROP_DIR, INBOX), exist_ok=True)
     except OSError:
         pass
 
 
+def use(drop_dir, data_dir):
+    """Ordner des Profils für diese Anfrage (gilt im aktuellen Thread)"""
+    _CTX.drop, _CTX.data = drop_dir, data_dir
+    if drop_dir != DROP_DIR and os.path.isdir(DROP_DIR):
+        try:
+            os.makedirs(os.path.join(drop_dir, INBOX), exist_ok=True)
+        except OSError:
+            pass
+
+
+def _drop():
+    return getattr(_CTX, 'drop', None) or _DEFAULT['drop']
+
+
+def _data():
+    return getattr(_CTX, 'data', None) or _DEFAULT['data']
+
+
+def _archive_dir():
+    return os.path.join(_data(), 'kontoauszuege')
+
+
+def _receipt_dir():
+    return os.path.join(_data(), 'belege')
+
+
+def _trash_dir():
+    return os.path.join(_data(), 'papierkorb')
+
+
 def available():
-    return os.path.isdir(DROP_DIR) and os.access(DROP_DIR, os.W_OK)
+    d = _drop()
+    return os.path.isdir(d) and os.access(d, os.W_OK)
 
 
 def _box_dir(box):
-    return os.path.join(DROP_DIR, INBOX) if box == 'inbox' else DROP_DIR
+    return os.path.join(_drop(), INBOX) if box == 'inbox' else _drop()
 
 
 def _safe_name(name):
@@ -74,7 +110,7 @@ def _kind(name):
 
 
 def _reasons_file():
-    return os.path.join(DROP_DIR, INBOX, '.gruende.json')
+    return os.path.join(_drop(), INBOX, '.gruende.json')
 
 
 def _reasons():
@@ -112,10 +148,10 @@ def _entries(folder, settle):
 
 def listing():
     reasons = _reasons()
-    inbox = _entries(os.path.join(DROP_DIR, INBOX), False)
+    inbox = _entries(os.path.join(_drop(), INBOX), False)
     for e in inbox:
         e['reason'] = reasons.get(e['name'], '')
-    return {'dir': DROP_DIR, 'files': _entries(DROP_DIR, True), 'inbox': inbox}
+    return {'dir': _drop(), 'files': _entries(_drop(), True), 'inbox': inbox}
 
 
 def read(box, name):
@@ -149,8 +185,8 @@ def pdf_info(box, name):
 
 def to_inbox(name, reason):
     name = _safe_name(name)
-    src = os.path.join(DROP_DIR, name)
-    dst = _unique(os.path.join(DROP_DIR, INBOX, name))
+    src = os.path.join(_drop(), name)
+    dst = _unique(os.path.join(_drop(), INBOX, name))
     shutil.move(src, dst)
     r = _reasons()
     r[os.path.basename(dst)] = str(reason or '')[:500]
@@ -161,8 +197,8 @@ def to_inbox(name, reason):
 def requeue(name):
     """Aus der Inbox zurück in den Eingang, damit die App es erneut versucht."""
     name = _safe_name(name)
-    dst = _unique(os.path.join(DROP_DIR, name))
-    shutil.move(os.path.join(DROP_DIR, INBOX, name), dst)
+    dst = _unique(os.path.join(_drop(), name))
+    shutil.move(os.path.join(_drop(), INBOX, name), dst)
     r = _reasons()
     r.pop(name, None)
     _save_reasons(r)
@@ -180,18 +216,18 @@ def _forget_reason(box, name):
 def archive(box, name, acct):
     """Datei aus Eingang oder Inbox ins Archiv des Kontos verschieben. Gibt den Pfad relativ zum Archiv zurück."""
     name = _safe_name(name)
-    folder = os.path.join(ARCHIVE_DIR, _safe_folder(acct))
+    folder = os.path.join(_archive_dir(), _safe_folder(acct))
     os.makedirs(folder, exist_ok=True)
     dst = _unique(os.path.join(folder, name))
     shutil.move(os.path.join(_box_dir(box), name), dst)
     _forget_reason(box, name)
-    return {'path': os.path.relpath(dst, ARCHIVE_DIR).replace(os.sep, '/'), 'size': os.path.getsize(dst)}
+    return {'path': os.path.relpath(dst, _archive_dir()).replace(os.sep, '/'), 'size': os.path.getsize(dst)}
 
 
 def trash(box, name):
     name = _safe_name(name)
-    os.makedirs(TRASH_DIR, exist_ok=True)
-    shutil.move(os.path.join(_box_dir(box), name), _unique(os.path.join(TRASH_DIR, name)))
+    os.makedirs(_trash_dir(), exist_ok=True)
+    shutil.move(os.path.join(_box_dir(box), name), _unique(os.path.join(_trash_dir(), name)))
     _forget_reason(box, name)
 
 
@@ -199,7 +235,7 @@ def trash(box, name):
 
 def _root(kind):
     """Ablage: Kontoauszüge (Standard) oder Belege zu Buchungen (kind='beleg')."""
-    return RECEIPT_DIR if kind == 'beleg' else ARCHIVE_DIR
+    return _receipt_dir() if kind == 'beleg' else _archive_dir()
 
 
 def _archive_path(rel, kind=''):
@@ -232,5 +268,5 @@ def archive_read(rel, kind=''):
 
 def archive_delete(rel, kind=''):
     p = _archive_path(rel, kind)
-    os.makedirs(TRASH_DIR, exist_ok=True)
-    shutil.move(p, _unique(os.path.join(TRASH_DIR, os.path.basename(p))))
+    os.makedirs(_trash_dir(), exist_ok=True)
+    shutil.move(p, _unique(os.path.join(_trash_dir(), os.path.basename(p))))

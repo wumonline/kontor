@@ -79,6 +79,14 @@ veröffentlicht werden; wer Kontor selbst baut, registriert sich selbst. Neue Nu
 gesammelt einmal pro Woche und werden je nach Bank erst nach Tagen bis Wochen aktiv. Bis dahin kann ein Abruf
 scheitern, obwohl der Verbindungstest klappt. Die Antwortcodes der Bank stehen im Container-Log (`FinTS …`).
 
+**PIN speichern:** Im Abrufdialog „PIN verschlüsselt speichern“ anhaken. Das geht nur, wenn ein Kontor-Passwort
+gesetzt ist: Der Schlüssel (AES-256-GCM) wird bei jeder Anmeldung aus dem Passwort abgeleitet und nirgends abgelegt,
+in `appdata/kontor/tresor.json` steht nur der verschlüsselte Wert. Gespeichert wird erst nach erfolgreicher
+Anmeldung bei der Bank; lehnt die Bank eine gespeicherte PIN ab, wird sie gelöscht. Beim Ändern des Passworts in
+Kontor werden die PINs neu verschlüsselt. Wird das Passwort über `auth.json` zurückgesetzt, sind die gespeicherten
+PINs verloren und müssen neu eingegeben werden. Nötig ist das Paket `cryptography` (im Image enthalten; nach dem
+Update auf 0.14 einmal neu bauen).
+
 Die Bank erkennt den Server nach dem ersten Abruf wieder (der Zustand liegt in `appdata/kontor/fints`).
 Eine erneute starke Freigabe verlangt sie dann typischerweise erst nach 90 Tagen.
 
@@ -121,6 +129,19 @@ PDFs müssen echten Text enthalten. Eingescannte Auszüge ohne Texterkennung lan
 - Zwischen Browser und Server läuft die PIN unverschlüsselt über HTTP, solange kein HTTPS davor sitzt.
   Im eigenen Netz ist das vertretbar; mit einem Reverse Proxy (z. B. Nginx Proxy Manager) und HTTPS ist es besser.
 
+## Profile (mehrere Haushalte)
+
+Über das Profilsymbol oben in der Seitenleiste lassen sich weitere Haushalte anlegen, z. B. für die Konten der Eltern.
+Jedes Profil hat eine eigene Farbe (Rand oben), eigene Daten, Sicherungen, FinTS-Zugänge und gespeicherte PINs:
+
+- Hauptprofil: wie bisher direkt in `appdata/kontor`,
+- weitere Profile: `appdata/kontor/profile/<id>/` (kontor.json, backups, kontoauszuege, belege, fints, tresor.json),
+- Eingangsordner: `eingang/<id>` für die Dateien dieses Profils.
+
+Die FinTS-Produkt-ID gilt für alle Profile. Ein Profil kann ein eigenes Passwort bekommen. Wer sich dann mit dem
+Profilnamen als Benutzernamen und diesem Passwort anmeldet, sieht nur dieses Profil und kann weder Profile noch die
+Zugriffsregeln ändern. Gelöschte Profile landen in `appdata/kontor/papierkorb/profil-<id>-<zeit>`.
+
 ## Updates und Versionen
 
 Die laufende Version steht in Kontor unter **Konten & Daten → Backup**. Die Versionsnummer steht in der Datei
@@ -141,7 +162,7 @@ Alte Images löschen mit `docker rmi kontor:0.3.0`.
 
 ## Sicherungen
 
-Der Server sichert `kontor.json` selbst nach `appdata/kontor/backups`:
+Der Server sichert `kontor.json` selbst nach `appdata/kontor/backups` (weitere Profile in `profile/<id>/backups`):
 
 - stündlich beim Speichern, die letzten 72 bleiben (`BACKUP_KEEP`),
 - täglich in `backups/taeglich`, die letzten 30 bleiben (`BACKUP_DAYS`),

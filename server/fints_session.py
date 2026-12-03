@@ -7,7 +7,8 @@ Ablauf: start() legt eine Sitzung an und startet den Thread. Der Thread meldet �
   tan       TAN nötig; bei decoupled (App-Freigabe) schickt die App {"confirm": true}, sonst {"tan": "123456"}
   done      fertig, result enthält Konten, Salden und Umsätze
   error     message enthält den Grund
-Die PIN lebt nur im Thread und im python-fints-Client und wird nie gespeichert oder geloggt.
+Die PIN lebt nur im Thread und im python-fints-Client und wird nie geloggt. Speichern kann sie nur der Aufrufer
+(on_ok, verschlüsselt im Tresor, siehe vault.py), und zwar erst, wenn die Anmeldung geklappt hat.
 Gespeichert wird je Zugang nur der Client-Zustand (System-ID, gewähltes TAN-Verfahren), damit die Bank
 das Gerät wiedererkennt und nicht bei jedem Abruf eine neue TAN verlangt.
 """
@@ -94,10 +95,13 @@ class Session:
         self._reply = None
         self._cancel = False
         self.q = 0             # Nummer der aktuellen Frage; Antworten müssen sie mitschicken
+        self.on_ok = None      # nach Erfolg aufrufen (z. B. PIN verschlüsselt speichern)
+        self.on_fail = None    # bei Fehler: (Meldung, Antwortcodes der Bank) -> Zusatztext
+        self.pin_saved = False
 
     def public(self):
         return {'id': self.id, 'mode': self.mode, 'state': self.state, 'message': self.message,
-                'ask': self.ask, 'result': self.result, 'updated': self.updated}
+                'ask': self.ask, 'result': self.result, 'updated': self.updated, 'pinSaved': self.pin_saved}
 
     def step(self, message):
         self.state, self.message, self.ask = 'running', message, None
@@ -134,12 +138,13 @@ class Session:
         self._event.set()
 
 
-def start(body, state_dir):
+def start(body, state_dir, pin=None, on_ok=None, on_fail=None):
+    """pin: aus dem Tresor (sonst aus body); on_ok(pin) nach erfolgreicher Anmeldung; on_fail(meldung, codes)"""
     mode = body.get('mode') or 'fetch'
     if mode not in ('test', 'fetch'):
         raise ValueError('Unbekannter Modus.')
     cfg = {k: str(body.get(k) or '').strip() for k in ('blz', 'url', 'login', 'customer', 'mechanism', 'since')}
-    pin = str(body.get('pin') or '')
+    pin = pin if pin is not None else str(body.get('pin') or '')
     if not re.fullmatch(r'\d{8}', cfg['blz']):
         raise ValueError('Die Bankleitzahl hat 8 Ziffern.')
     if not cfg['url'].startswith('https://'):
@@ -151,6 +156,9 @@ def start(body, state_dir):
         raise ValueError('Im Container ist keine FinTS-Produkt-ID eingetragen (FINTS_PRODUCT_ID). '
                          'Ohne die Registrierung bei der Deutschen Kreditwirtschaft ist kein Abruf möglich.')
     s = Session(mode)
+    if on_ok:
+        s.on_ok = lambda p=pin: on_ok(p)
+    s.on_fail = on_fail
     with LOCK:
         SESSIONS[s.id] = s
     threading.Thread(target=run, args=(s, cfg, pin, state_dir), daemon=True).start()
@@ -357,13 +365,27 @@ def run(s, cfg, pin, state_dir):
                 f.write(client.deconstruct(including_private=True))
         except Exception:
             pass
+        if s.on_ok:
+            try:
+                s.on_ok()
+                s.pin_saved = True
+            except Exception as e:
+                _flog.warning('PIN nicht gespeichert: %s', type(e).__name__)
         s.result = result
         s.state, s.message, s.ask = 'done', 'Fertig.', None
     except Cancelled:
         s.state, s.message, s.ask = 'error', 'Abgebrochen.', None
     except Exception as e:
-        s.state, s.message, s.ask = 'error', _friendly(e, msgs), None
+        message = _friendly(e, msgs)
+        if s.on_fail:
+            try:
+                extra = s.on_fail(message, {m[:4] for m in msgs})
+                message = f'{message} {extra}'.strip() if extra else message
+            except Exception:
+                pass
+        s.state, s.message, s.ask = 'error', message, None
     finally:
+        s.on_ok = s.on_fail = None
         _BANK_MSGS.pop(threading.get_ident(), None)
         pin = None
         client = None

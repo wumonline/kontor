@@ -21,6 +21,12 @@ Zugriff aus anderen Netzen (z. B. VPN) regelt DATA_DIR/access.json: voll, nur le
 
 Sicherungen in DATA_DIR/backups: stündlich und täglich beim Speichern, dazu bei jedem
 Start mit einer neuen Version (kontor-vor-<version>-<zeit>.json, die letzten 10 bleiben).
+
+Profile (z. B. für die Konten der Eltern): DATA_DIR/profiles.json listet sie. Das Hauptprofil liegt wie bisher
+direkt in DATA_DIR, jedes weitere in DATA_DIR/profile/<id> mit eigenen Daten, Sicherungen, Auszügen, Belegen,
+FinTS-Zuständen und PIN-Tresor; im Eingangsordner hat es den Unterordner <id>. Die App wählt das Profil über das
+Cookie kontor_profile. Ein Profil kann ein eigenes Passwort haben: Anmeldung mit dem Profilnamen als Benutzername
+und diesem Passwort zeigt nur dieses Profil.
 """
 import base64
 import hashlib
@@ -29,17 +35,20 @@ import ipaddress
 import json
 import mimetypes
 import os
+import re
 import shutil
 import sys
 import threading
 import time
 from datetime import datetime
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 import drop
 import fints_session
 import quotes
+import vault
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -67,11 +76,10 @@ BACKUP_DAYS = int(os.environ.get('BACKUP_DAYS', '30'))
 UPDATE_KEEP = 10
 MAX_BODY = 64 * 1024 * 1024
 
-DATA_FILE = os.path.join(DATA_DIR, 'kontor.json')
 OLD_DATA_FILE = os.path.join(DATA_DIR, 'finanzmanager.json')   # Name bis zur Umbenennung in Kontor
 AUTH_FILE = os.path.join(DATA_DIR, 'auth.json')
 ACCESS_FILE = os.path.join(DATA_DIR, 'access.json')
-BACKUP_DIR = os.path.join(DATA_DIR, 'backups')
+PROFILES_FILE = os.path.join(DATA_DIR, 'profiles.json')
 LOCK = threading.Lock()
 
 
@@ -79,37 +87,129 @@ def log(msg):
     print(f'{datetime.now():%Y-%m-%d %H:%M:%S} {msg}', flush=True)
 
 
+# ---------- Profile ----------
+MAIN = 'main'
+PROFILES = {}                 # id -> {'id', 'name', 'color', 'hash'}; das Hauptprofil nutzt auth.json
+PROFILE_ID = re.compile(r'[a-z0-9][a-z0-9-]{0,29}')
+RESERVED = {MAIN, 'inbox', 'profile', 'profil', 'backups', 'fints'}
+COLORS = ['#2f9e8f', '#c2410c', '#7c3aed', '#2563eb', '#be185d', '#4d7c0f', '#b45309', '#0e7490']
+
+
+def load_profiles():
+    PROFILES.clear()
+    PROFILES[MAIN] = {'id': MAIN, 'name': 'Ich', 'color': COLORS[0], 'hash': ''}
+    try:
+        with open(PROFILES_FILE, encoding='utf-8') as f:
+            lst = json.load(f).get('profiles', [])
+    except FileNotFoundError:
+        lst = []
+    except Exception as e:
+        log(f'profiles.json nicht lesbar ({e}), nur das Hauptprofil')
+        lst = []
+    for p in lst:
+        pid = str(p.get('id') or '')
+        if pid == MAIN:
+            PROFILES[MAIN].update(name=str(p.get('name') or 'Ich')[:40], color=_color(p.get('color'), COLORS[0]))
+        elif PROFILE_ID.fullmatch(pid) and pid not in RESERVED:
+            PROFILES[pid] = {'id': pid, 'name': str(p.get('name') or pid)[:40], 'color': _color(p.get('color'), COLORS[1]),
+                             'hash': str(p.get('hash') or '')}
+
+
+def save_profiles():
+    lst = []
+    for p in PROFILES.values():
+        e = {'id': p['id'], 'name': p['name'], 'color': p['color']}
+        if p['id'] != MAIN and p['hash']:
+            e['hash'] = p['hash']
+        lst.append(e)
+    tmp = PROFILES_FILE + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump({'profiles': lst}, f, ensure_ascii=False, indent=1)
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    os.replace(tmp, PROFILES_FILE)
+
+
+def _color(c, fallback):
+    c = str(c or '')
+    return c if re.fullmatch(r'#[0-9a-fA-F]{6}', c) else fallback
+
+
+def new_profile_id(name):
+    t = str(name).lower()
+    for x, y in (('ä', 'ae'), ('ö', 'oe'), ('ü', 'ue'), ('ß', 'ss')):
+        t = t.replace(x, y)
+    t = re.sub(r'[^a-z0-9]+', '-', t).strip('-')[:24] or 'profil'
+    if t in RESERVED:
+        t = 'profil-' + t
+    pid, i = t, 2
+    while pid in PROFILES or os.path.exists(pdir(pid)):
+        pid, i = f'{t}-{i}', i + 1
+    return pid
+
+
+def pdir(pid):
+    return DATA_DIR if pid == MAIN else os.path.join(DATA_DIR, 'profile', pid)
+
+
+def data_file(pid):
+    return os.path.join(pdir(pid), 'kontor.json')
+
+
+def backup_dir(pid):
+    return os.path.join(pdir(pid), 'backups')
+
+
+def drop_dir(pid):
+    return drop.DROP_DIR if pid == MAIN else os.path.join(drop.DROP_DIR, pid)
+
+
+def profile_by_login(user):
+    u = str(user or '').strip().casefold()
+    if not u:
+        return None
+    return next((p for p in PROFILES.values() if p['id'] != MAIN and u in (p['id'], p['name'].casefold())), None)
+
+
 # ---------- Datenablage ----------
 
-def read_store():
+def read_store(pid):
     try:
-        with open(DATA_FILE, 'r', encoding='utf-8') as f:
+        with open(data_file(pid), 'r', encoding='utf-8') as f:
             return json.load(f)
     except FileNotFoundError:
         return {'rev': 0, 'saved': None, 'data': None}
 
 
-def write_store(store):
+def write_store(pid, store):
     """Atomar schreiben: erst in eine Temp-Datei, dann umbenennen."""
-    os.makedirs(DATA_DIR, exist_ok=True)
-    tmp = DATA_FILE + '.tmp'
+    os.makedirs(pdir(pid), exist_ok=True)
+    target = data_file(pid)
+    tmp = target + '.tmp'
     with open(tmp, 'w', encoding='utf-8') as f:
         json.dump(store, f, ensure_ascii=False, separators=(',', ':'))
         f.flush()
         os.fsync(f.fileno())
-    os.replace(tmp, DATA_FILE)
+    os.replace(tmp, target)
 
 
 BACKUP_KINDS = {
-    # Art: (Ordner, Erkennung am Dateinamen, wie viele bleiben)
-    'hourly': (BACKUP_DIR, lambda f: f.startswith('kontor-') and f[7:8].isdigit(), lambda: BACKUP_KEEP),
-    'daily': (os.path.join(BACKUP_DIR, 'taeglich'), lambda f: f.startswith('kontor-'), lambda: BACKUP_DAYS),
-    'update': (BACKUP_DIR, lambda f: f.startswith('kontor-vor-'), lambda: UPDATE_KEEP),
+    # Art: (Unterordner, Erkennung am Dateinamen, wie viele bleiben)
+    'hourly': ('', lambda f: f.startswith('kontor-') and f[7:8].isdigit(), lambda: BACKUP_KEEP),
+    'daily': ('taeglich', lambda f: f.startswith('kontor-'), lambda: BACKUP_DAYS),
+    'update': ('', lambda f: f.startswith('kontor-vor-'), lambda: UPDATE_KEEP),
 }
 
 
-def backup_files(kind):
-    folder, match, _ = BACKUP_KINDS[kind]
+def _bfolder(pid, kind):
+    sub = BACKUP_KINDS[kind][0]
+    return os.path.join(backup_dir(pid), sub) if sub else backup_dir(pid)
+
+
+def backup_files(pid, kind):
+    folder, match = _bfolder(pid, kind), BACKUP_KINDS[kind][1]
     try:
         files = [f for f in os.listdir(folder) if f.endswith('.json') and match(f)]
     except FileNotFoundError:
@@ -118,32 +218,33 @@ def backup_files(kind):
     return sorted(files, key=(lambda f: os.path.getmtime(os.path.join(folder, f))) if kind == 'update' else None)
 
 
-def backup_copy(kind, name):
+def backup_copy(pid, kind, name):
     """Kopie anlegen (falls noch nicht vorhanden) und die ältesten über dem Limit löschen."""
-    if not os.path.exists(DATA_FILE):
+    src = data_file(pid)
+    if not os.path.exists(src):
         return
-    folder, _, keep = BACKUP_KINDS[kind]
+    folder, keep = _bfolder(pid, kind), BACKUP_KINDS[kind][2]
     os.makedirs(folder, exist_ok=True)
     target = os.path.join(folder, name)
     if os.path.exists(target):
         return
-    shutil.copy2(DATA_FILE, target)
-    for old in backup_files(kind)[:-keep()]:
+    shutil.copy2(src, target)
+    for old in backup_files(pid, kind)[:-keep()]:
         try:
             os.remove(os.path.join(folder, old))
         except OSError:
             pass
 
 
-def backup_if_due():
+def backup_if_due(pid):
     """Vor dem Speichern: höchstens eine Sicherung pro Stunde und eine pro Tag."""
     now = datetime.now()
-    backup_copy('hourly', f'kontor-{now:%Y%m%d-%H}.json')
-    backup_copy('daily', f'kontor-{now:%Y%m%d}.json')
+    backup_copy(pid, 'hourly', f'kontor-{now:%Y%m%d-%H}.json')
+    backup_copy(pid, 'daily', f'kontor-{now:%Y%m%d}.json')
 
 
 def backup_on_version_change():
-    """Beim ersten Start einer neuen Version den Stand davor sichern."""
+    """Beim ersten Start einer neuen Version den Stand davor sichern, für jedes Profil."""
     marker = os.path.join(DATA_DIR, 'version.txt')
     try:
         with open(marker, encoding='utf-8') as f:
@@ -152,20 +253,21 @@ def backup_on_version_change():
         last = ''
     if last == VERSION:
         return
-    if os.path.exists(DATA_FILE):
-        name = f'kontor-vor-{VERSION}-{datetime.now():%Y%m%d-%H%M%S}.json'
-        backup_copy('update', name)
-        log(f'Version {last or "?"} -> {VERSION}, Sicherung {name}')
+    name = f'kontor-vor-{VERSION}-{datetime.now():%Y%m%d-%H%M%S}.json'
+    for pid in PROFILES:
+        if os.path.exists(data_file(pid)):
+            backup_copy(pid, 'update', name)
+    log(f'Version {last or "?"} -> {VERSION}, Sicherung {name}')
     with open(marker, 'w', encoding='utf-8') as f:
         f.write(VERSION)
 
 
-def backup_overview():
-    out = {'dir': BACKUP_DIR}
+def backup_overview(pid):
+    out = {'dir': backup_dir(pid)}
     for kind in BACKUP_KINDS:
-        files = backup_files(kind)
+        files = backup_files(pid, kind)
         out[kind] = {'count': len(files), 'last': files[-1] if files else None}
-    out['update']['files'] = backup_files('update')
+    out['update']['files'] = backup_files(pid, 'update')
     return out
 
 
@@ -236,8 +338,10 @@ def load_auth():
         log('Passwort aus APP_PASSWORD als Hash gespeichert. Die Variable kann jetzt in der Unraid-Vorlage geleert werden.')
 
 
-def password_ok(pw):
-    h = AUTH['hash']
+def password_ok(pw, h=None):
+    h = AUTH['hash'] if h is None else h
+    if not h:
+        return False
     fp = hashlib.sha256((h + '\0' + pw).encode('utf-8')).hexdigest()
     if fp in _AUTH_OK:
         return True
@@ -334,6 +438,7 @@ class Handler(BaseHTTPRequestHandler):
         return 'full' if self.home() else ACCESS['remote']
 
     def authorized(self):
+        self.scope, self.pw = None, ''      # scope: Profil-ID bei Anmeldung mit Profilpasswort, sonst alle Profile
         if self.mode() == 'off':
             body = 'Kontor ist von außerhalb des Heimnetzes gesperrt.'.encode('utf-8')
             self.send_response(403)
@@ -343,14 +448,19 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return False
         if not AUTH['hash']:
-            return True
+            return self.enter()
         h = self.headers.get('Authorization', '')
         if h.startswith('Basic '):
             try:
                 user_pw = base64.b64decode(h[6:]).decode('utf-8')
-                pw = user_pw.split(':', 1)[1] if ':' in user_pw else ''
+                user, pw = user_pw.split(':', 1) if ':' in user_pw else ('', '')
                 if password_ok(pw):
-                    return True
+                    self.pw = pw
+                    return self.enter()
+                p = profile_by_login(user)
+                if p and p['hash'] and password_ok(pw, p['hash']):
+                    self.scope, self.pw = p['id'], pw
+                    return self.enter()
             except Exception:
                 pass
         self.send_response(401)
@@ -358,6 +468,24 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length', '0')
         self.end_headers()
         return False
+
+    def enter(self):
+        """Angemeldet: Profil dieser Anfrage festlegen"""
+        pid = self.scope
+        if not pid:
+            try:
+                c = SimpleCookie()
+                c.load(self.headers.get('Cookie') or '')
+                pid = c['kontor_profile'].value if 'kontor_profile' in c else MAIN
+            except Exception:
+                pid = MAIN
+        self.pid = pid if pid in PROFILES else MAIN
+        drop.use(drop_dir(self.pid), pdir(self.pid))
+        return True
+
+    def slot(self):
+        """Fach im PIN-Tresor: je nachdem, mit welchem Passwort angemeldet wurde"""
+        return 'profile' if self.scope else 'main'
 
     def common_headers(self):
         self.send_header('X-Content-Type-Options', 'nosniff')
@@ -381,7 +509,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/health':
             # ohne Anmeldung, damit der Docker-Healthcheck funktioniert; verrät nichts über die Daten
             return self.send_json(200, {'ok': True, 'version': VERSION, 'fints': fints_session.available(),
-                                        'productId': bool(fints_session.PRODUCT_ID), 'auth': bool(AUTH['hash'])})
+                                        'productId': bool(fints_session.PRODUCT_ID), 'auth': bool(AUTH['hash']),
+                                        'vault': vault.available()})
         if not self.authorized():
             return
         if path == '/api/access':
@@ -389,10 +518,15 @@ class Handler(BaseHTTPRequestHandler):
                                         'remote': ACCESS['remote'], 'nets': ACCESS['nets'], 'auth': bool(AUTH['hash'])})
         if path == '/api/data':
             with LOCK:
-                store = read_store()
+                store = read_store(self.pid)
             return self.send_json(200, store)
         if path == '/api/backups':
-            return self.send_json(200, backup_overview())
+            return self.send_json(200, backup_overview(self.pid))
+        if path == '/api/profiles':
+            return self.send_json(200, self.profiles_info())
+        if path == '/api/vault':
+            return self.send_json(200, {'available': vault.available(), 'usable': bool(self.pw) and vault.available(),
+                                        'items': vault.listing(pdir(self.pid), self.slot(), self.pw) if self.pw else []})
         if path.startswith('/api/fints/'):
             s = fints_session.get(path.rsplit('/', 1)[-1])
             return self.send_json(200, s.public()) if s else self.send_json(404, {'error': 'Abruf nicht gefunden oder abgelaufen.'})
@@ -475,12 +609,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(400, {'error': 'Das sieht nicht nach Kontor-Daten aus.'})
         expected = self.headers.get('If-Match', '')
         with LOCK:
-            store = read_store()
+            store = read_store(self.pid)
             if expected != '' and str(store['rev']) != expected:
                 return self.send_json(409, {'error': 'Auf dem Server liegt ein neuerer Stand.', 'rev': store['rev']})
-            backup_if_due()
+            backup_if_due(self.pid)
             store = {'rev': store['rev'] + 1, 'saved': datetime.now().isoformat(timespec='seconds'), 'data': data}
-            write_store(store)
+            write_store(self.pid, store)
         return self.send_json(200, {'rev': store['rev'], 'saved': store['saved']})
 
     def do_POST(self):
@@ -495,6 +629,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.set_access(body if isinstance(body, dict) else {})
         if path == '/api/password':
             return self.set_password(body if isinstance(body, dict) else {})
+        if path == '/api/profiles':
+            return self.manage_profiles(body if isinstance(body, dict) else {})
+        if path == '/api/vault/delete':
+            b = body if isinstance(body, dict) else {}
+            vault.delete(pdir(self.pid), self.slot(), *(str(b.get(k) or '').strip() for k in ('blz', 'login', 'customer')))
+            return self.send_json(200, {'ok': True})
         if path.startswith('/api/drop/') or path.startswith('/api/archive/'):
             return self.drop_post(path, body if isinstance(body, dict) else {})
         if path == '/api/quotes':
@@ -505,11 +645,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/fints/start':
             if not fints_session.available():
                 return self.send_json(503, {'error': 'Die FinTS-Bibliothek ist im Container nicht installiert.'})
-            try:
-                s = fints_session.start(body, os.path.join(DATA_DIR, 'fints'))
-            except ValueError as e:
-                return self.send_json(400, {'error': str(e)})
-            return self.send_json(200, s.public())
+            return self.fints_start(body if isinstance(body, dict) else {})
         if path.startswith('/api/fints/') and path.endswith('/answer'):
             sid = path.split('/')[3]
             s = fints_session.get(sid)
@@ -526,6 +662,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def set_access(self, body):
         # Nur aus dem Heimnetz änderbar, sonst könnte man sich von außen selbst freischalten
+        if self.scope:
+            return self.send_json(403, {'error': 'Die Zugriffsregeln ändert nur, wer mit dem Kontor-Hauptpasswort angemeldet ist.'})
         if not self.home():
             return self.send_json(403, {'error': 'Die Zugriffsregeln lassen sich nur aus dem Heimnetz ändern.'})
         mode, nets = body.get('remote'), body.get('nets')
@@ -547,8 +685,117 @@ class Handler(BaseHTTPRequestHandler):
         log(f'Zugriff von außen: {ACCESS_MODES[mode]}, Heimnetz {", ".join(new)}')
         return self.send_json(200, {'ok': True, 'remote': mode, 'nets': new})
 
+    def fints_start(self, body):
+        """Abruf starten. PIN aus der Eingabe oder aus dem Tresor; auf Wunsch nach erfolgreicher Anmeldung
+        verschlüsselt speichern. Lehnt die Bank eine gespeicherte PIN ab, wird sie gelöscht (sonst droht die Sperre)."""
+        body = dict(body)
+        remember, use_saved = bool(body.pop('remember', False)), bool(body.pop('useSaved', False))
+        ident = tuple(str(body.get(k) or '').strip() for k in ('blz', 'login', 'customer'))
+        folder, slot, pw = pdir(self.pid), self.slot(), self.pw
+        pin = None
+        if use_saved and not body.get('pin'):
+            pin = vault.load(folder, slot, pw, *ident) if pw and vault.available() else None
+            if pin is None:
+                return self.send_json(400, {'error': 'Keine gespeicherte PIN gefunden. Bitte die PIN eingeben.', 'noSaved': True})
+        if remember and body.get('pin'):
+            if not pw:
+                return self.send_json(400, {'error': 'Die PIN lässt sich nur speichern, wenn für Kontor ein Passwort eingerichtet ist: '
+                                                     'Daraus wird der Schlüssel abgeleitet. Einstellungen → Sicherheit.'})
+            if not vault.available():
+                return self.send_json(400, {'error': 'Im Container fehlt die Bibliothek „cryptography“ zum Verschlüsseln.'})
+        on_ok = (lambda p: vault.store(folder, slot, pw, *ident, p)) if remember and body.get('pin') else None
+
+        def on_fail(message, codes):
+            if use_saved and (codes & {'9930', '9931', '9941', '9942'} or 'PIN' in message or 'Anmeldung abgelehnt' in message):
+                vault.delete(folder, slot, *ident)
+                return 'Die gespeicherte PIN wurde gelöscht. Bitte die PIN neu eingeben.'
+            return ''
+        try:
+            s = fints_session.start(body, os.path.join(folder, 'fints'), pin=pin, on_ok=on_ok, on_fail=on_fail)
+        except ValueError as e:
+            return self.send_json(400, {'error': str(e)})
+        return self.send_json(200, s.public())
+
+    # --- Profile ---
+    def profiles_info(self):
+        lst = [{'id': p['id'], 'name': p['name'], 'color': p['color'], 'password': bool(p['hash'])}
+               for p in PROFILES.values() if not self.scope or p['id'] == self.scope]
+        return {'current': self.pid, 'scoped': bool(self.scope), 'profiles': lst,
+                'drop': drop_dir(self.pid), 'auth': bool(AUTH['hash'])}
+
+    def manage_profiles(self, body):
+        if self.scope:
+            return self.send_json(403, {'error': 'Profile verwaltet nur, wer mit dem Kontor-Hauptpasswort angemeldet ist.'})
+        act, pid = body.get('action'), str(body.get('id') or '')
+        name = str(body.get('name') or '').strip()[:40]
+        with LOCK:
+            if act == 'create':
+                if not name:
+                    return self.send_json(400, {'error': 'Bitte einen Namen eingeben.'})
+                if any(p['name'].casefold() == name.casefold() for p in PROFILES.values()):
+                    return self.send_json(400, {'error': f'Ein Profil „{name}“ gibt es schon.'})
+                pid = new_profile_id(name)
+                PROFILES[pid] = {'id': pid, 'name': name, 'color': _color(body.get('color'), COLORS[len(PROFILES) % len(COLORS)]), 'hash': ''}
+                os.makedirs(pdir(pid), exist_ok=True)
+                save_profiles()
+                log(f'Profil „{name}“ angelegt ({pid})')
+                return self.send_json(200, dict(self.profiles_info(), id=pid))
+            p = PROFILES.get(pid)
+            if not p:
+                return self.send_json(404, {'error': 'Profil nicht gefunden.'})
+            if act == 'update':
+                if name and any(q['name'].casefold() == name.casefold() and q['id'] != pid for q in PROFILES.values()):
+                    return self.send_json(400, {'error': f'Ein Profil „{name}“ gibt es schon.'})
+                p['name'] = name or p['name']
+                p['color'] = _color(body.get('color'), p['color'])
+                save_profiles()
+                return self.send_json(200, self.profiles_info())
+            if act == 'password':
+                if pid == MAIN:
+                    return self.send_json(400, {'error': 'Das Hauptpasswort änderst du unter Sicherheit.'})
+                new = str(body.get('password') or '')
+                if new and not AUTH['hash']:
+                    return self.send_json(400, {'error': 'Richte zuerst das Kontor-Passwort ein. Ohne es könnte ohnehin jeder alle Profile öffnen.'})
+                if new and len(new) < 8:
+                    return self.send_json(400, {'error': 'Das Passwort braucht mindestens 8 Zeichen.'})
+                if new and password_ok(new):
+                    return self.send_json(400, {'error': 'Bitte ein anderes Passwort als das Kontor-Hauptpasswort wählen.'})
+                p['hash'] = make_hash(new) if new else ''
+                _AUTH_OK.clear()
+                vault.drop_slot(pdir(pid), 'profile')      # mit dem alten Profilpasswort gespeicherte PINs sind nicht mehr lesbar
+                save_profiles()
+                log(f'Passwort für Profil „{p["name"]}“ {"gesetzt" if new else "entfernt"}')
+                return self.send_json(200, self.profiles_info())
+            if act == 'delete':
+                if pid == MAIN:
+                    return self.send_json(400, {'error': 'Das Hauptprofil lässt sich nicht löschen.'})
+                src = pdir(pid)
+                if os.path.exists(src):
+                    trash = os.path.join(DATA_DIR, 'papierkorb')
+                    os.makedirs(trash, exist_ok=True)
+                    shutil.move(src, os.path.join(trash, f'profil-{pid}-{datetime.now():%Y%m%d-%H%M%S}'))
+                PROFILES.pop(pid)
+                save_profiles()
+                log(f'Profil „{p["name"]}“ gelöscht, Daten im Papierkorb')
+                return self.send_json(200, self.profiles_info())
+        return self.send_json(400, {'error': 'Unbekannte Aktion.'})
+
     def set_password(self, body):
         old, new = str(body.get('old') or ''), str(body.get('new') or '')
+        if self.scope:
+            # Anmeldung mit Profilpasswort: nur das eigene Profilpasswort ändern
+            p = PROFILES[self.scope]
+            if not password_ok(old, p['hash']):
+                return self.send_json(403, {'error': 'Das bisherige Passwort stimmt nicht.'})
+            if len(new) < 8:
+                return self.send_json(400, {'error': 'Das neue Passwort braucht mindestens 8 Zeichen.'})
+            with LOCK:
+                p['hash'] = make_hash(new)
+                _AUTH_OK.clear()
+                save_profiles()
+            vault.rekey(pdir(self.scope), 'profile', old, new)
+            log(f'Passwort für Profil „{p["name"]}“ geändert')
+            return self.send_json(200, {'ok': True, 'auth': True})
         if AUTH['hash'] and not password_ok(old):
             return self.send_json(403, {'error': 'Das bisherige Passwort stimmt nicht.'})
         if new and len(new) < 8:
@@ -556,6 +803,8 @@ class Handler(BaseHTTPRequestHandler):
         if not new and not self.home():
             return self.send_json(403, {'error': 'Die Anmeldung lässt sich nur aus dem Heimnetz abschalten.'})
         set_password_hash(make_hash(new) if new else '')
+        for pid in list(PROFILES):
+            vault.rekey(pdir(pid), 'main', old, new)
         log('Passwort geändert' if new else 'Anmeldung abgeschaltet')
         return self.send_json(200, {'ok': True, 'auth': bool(new)})
 
@@ -593,8 +842,9 @@ def main():
     os.makedirs(DATA_DIR, exist_ok=True)
     load_auth()
     load_access()
-    if not os.path.exists(DATA_FILE) and os.path.exists(OLD_DATA_FILE):
-        os.replace(OLD_DATA_FILE, DATA_FILE)
+    load_profiles()
+    if not os.path.exists(data_file(MAIN)) and os.path.exists(OLD_DATA_FILE):
+        os.replace(OLD_DATA_FILE, data_file(MAIN))
         log('Datendatei finanzmanager.json in kontor.json umbenannt')
     backup_on_version_change()
     if not os.path.isfile(os.path.join(APP_DIR, 'index.html')):
@@ -607,6 +857,10 @@ def main():
         f'{"" if fints_session.PRODUCT_ID else " (ohne Produkt-ID)"}')
     drop.setup(DATA_DIR)
     log(f'Eingangsordner {drop.DROP_DIR} {"bereit" if drop.available() else "FEHLT oder nicht beschreibbar"}')
+    if len(PROFILES) > 1:
+        log('Profile: ' + ', '.join(f'{p["name"]} ({p["id"]})' for p in PROFILES.values()))
+    if not vault.available():
+        log('Hinweis: Bibliothek cryptography fehlt, PINs lassen sich nicht speichern')
     threading.Thread(target=fints_session.janitor, daemon=True).start()
     try:
         srv.serve_forever()

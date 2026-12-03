@@ -1,2 +1,3 @@
 fints==4.2.4
 pypdf==7.1.0
+cryptography==50.0.2

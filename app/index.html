@@ -324,6 +324,25 @@ button.clip { border: 0; background: none; padding: 0 2px; color: var(--muted); 
 fieldset.sec { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; margin: 0; }
 fieldset.sec legend { font-weight: 700; padding: 0 6px; }
 fieldset.sec h3 { margin: 6px 0 0; font-size: 1rem; }
+/* Profile: Umschalter in der Navigation, farbige Kante bei anderen Profilen als dem eigenen */
+.prof-btn { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; color: var(--fg); font-weight: 600; }
+.prof-btn small { margin-left: auto; color: var(--muted); font-weight: 400; font-size: 0.786rem; }
+.prof-btn .dot, .prof-row .dot { width: 12px; height: 12px; border-radius: 50%; flex: none; }
+:root[data-profile] #main { border-top: 5px solid var(--prof); }
+:root[data-profile] .prof-btn { border-color: var(--prof); box-shadow: inset 4px 0 0 var(--prof); }
+.prof-list { display: flex; flex-direction: column; gap: 8px; }
+.prof-row { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.prof-row .grow { flex: 1 1 140px; min-width: 0; }
+.prof-row .full { flex-basis: 100%; }
+.prof-row input[type="color"], #pp-color { width: 36px; height: 32px; padding: 2px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
+/* Kassenbuch und Schnellerfassung */
+.cash-amount { font-size: 1.7rem; font-weight: 700; text-align: right; }
+.cash-cats { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.cash-cats button { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px 4px 5px; border-radius: 999px; }
+.cash-cats button.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+table.cashbook td.bal { font-weight: 600; }
+table.cashbook tr.carry td { color: var(--muted); font-style: italic; }
+.pin-saved { margin: 0; }
 .access-banner { border: 2px dashed var(--warn); background: var(--warn-soft); color: var(--fg); border-radius: 10px; padding: 10px 14px; }
 
 /* ---------- Stil „Comic“: dicke Tusche-Konturen, harte Schatten, warmes Papier ---------- */
@@ -386,10 +405,12 @@ fieldset.sec h3 { margin: 6px 0 0; font-size: 1rem; }
 <div class="app">
   <aside class="nav">
     <div class="brand"><img class="logo" src="logo.svg" alt=""><span class="wm" role="img" aria-label="Kontor">k<svg viewBox="0 0 20 20" aria-hidden="true"><circle class="r1" cx="10" cy="10" r="7.5" fill="none" stroke-width="5"/><path class="r2" d="M10 2.5 A7.5 7.5 0 0 1 17.1 12.4" fill="none" stroke-width="5"/></svg>ntor</span><small id="brand-ver"></small></div>
+    <button type="button" class="prof-btn" id="prof-btn" hidden></button>
     <nav id="nav">
       <a href="#uebersicht">Übersicht</a>
       <a href="#geldfluss">Geldfluss</a>
       <a href="#buchungen">Buchungen</a>
+      <a href="#kasse">Kassenbuch</a>
       <a href="#kategorien">Kategorien</a>
       <a href="#regeln">Regeln</a>
       <a href="#vertraege">Verträge &amp; Abos <span class="badge" id="co-badge" hidden></span></a>
@@ -400,6 +421,7 @@ fieldset.sec h3 { margin: 6px 0 0; font-size: 1rem; }
       <a href="#import">Import <span class="badge" id="in-badge" hidden></span></a>
       <a href="#konten">Konten &amp; Daten</a>
     </nav>
+    <button type="button" class="prefs-btn" id="cash-quick" hidden title="Bargeld-Ausgabe oder -Einnahme schnell erfassen">💶 Bargeld erfassen</button>
     <button type="button" class="prefs-btn" data-print="1" title="Aktuelle Seite drucken oder als PDF speichern">🖨 Drucken</button>
     <button type="button" class="prefs-btn" id="prefs-open">⚙ Einstellungen</button>
     <div class="foot">Prototyp. Daten bleiben in diesem Browser.</div>
@@ -628,6 +650,13 @@ function prefsForm() {
 /* Sicherheit: gilt für den Server und damit für alle Geräte */
 function securityForm() {
   const a = Server.access || {}, home = !!a.home;
+  if (Profile.scoped) return `<fieldset class="sec"><legend>Passwort für „${esc(Profile.cur().name)}“</legend>
+    <p class="muted">Du bist mit dem Passwort dieses Profils angemeldet.</p>
+    <label class="field"><span>Bisheriges Passwort</span><input type="password" id="sec-pw-old" autocomplete="current-password"></label>
+    <label class="field"><span>Neues Passwort, mindestens 8 Zeichen</span><input type="password" id="sec-pw-new" autocomplete="new-password"></label>
+    <label class="field"><span>Neues Passwort wiederholen</span><input type="password" id="sec-pw-new2" autocomplete="new-password"></label>
+    <div class="row"><button type="button" id="sec-pw-save">Passwort ändern</button></div>
+    <p class="muted">Gespeicherte Bank-PINs sind mit diesem Passwort verschlüsselt und werden beim Ändern neu verschlüsselt.</p></fieldset>`;
   const modes = { full: 'Voller Zugriff', read: 'Nur lesen', off: 'Gesperrt' };
   return `<fieldset class="sec"><legend>Sicherheit (für alle Geräte)</legend>
     <p class="muted">Dieses Gerät hat die Adresse <b class="num">${esc(a.ip || '?')}</b> und ${home ? 'zählt zum Heimnetz' : '<b>kommt von außerhalb des Heimnetzes</b>'}.</p>
@@ -641,7 +670,8 @@ function securityForm() {
     <label class="field"><span>Neues Passwort, mindestens 8 Zeichen</span><input type="password" id="sec-pw-new" autocomplete="new-password"></label>
     <label class="field"><span>Neues Passwort wiederholen</span><input type="password" id="sec-pw-new2" autocomplete="new-password"></label>
     <div class="row"><button type="button" id="sec-pw-save">Passwort ${a.auth ? 'ändern' : 'einrichten'}</button></div>
-    <p class="muted">Kontor speichert nur einen Hash des Passworts, nicht das Passwort selbst. Die Variable „Passwort“ (APP_PASSWORD) in der Unraid-Vorlage kann leer bleiben.</p>
+    <p class="muted">Kontor speichert nur einen Hash des Passworts, nicht das Passwort selbst. Die Variable „Passwort“ (APP_PASSWORD) in der Unraid-Vorlage kann leer bleiben.
+      Gespeicherte Bank-PINs sind mit diesem Passwort verschlüsselt; beim Ändern werden sie neu verschlüsselt.</p>
   </fieldset>`;
 }
 async function saveAccess() {
@@ -677,6 +707,134 @@ function accessBanner() {
    Wird die App vom Kontor-Server geladen, liegen die Daten dort. localStorage bleibt Zwischenspeicher.
    Ohne Server (Datei direkt geöffnet) läuft alles wie bisher nur im Browser.
    Konflikte: Jeder Stand hat eine Nummer (rev). Hat ein anderes Gerät inzwischen gespeichert, lehnt der Server ab. */
+/* ---------- Profile ----------
+   Mehrere getrennte Haushalte (z. B. die Konten der Eltern). Das Profil steht im Cookie kontor_profile, das der
+   Server bei jeder Anfrage liest; der Zwischenspeicher im Browser ist je Profil getrennt. Gewechselt wird per Neuladen,
+   damit kein Rest des vorigen Profils im Speicher bleibt. Wer sich mit dem Passwort eines Profils anmeldet,
+   bekommt vom Server immer nur dieses Profil. */
+const Profile = {
+  id: (document.cookie.match(/(?:^|;\s*)kontor_profile=([a-z0-9-]+)/) || [])[1] || 'main',
+  list: [], scoped: false, drop: '', auth: false, loaded: false,
+  set(id) { document.cookie = `kontor_profile=${id}; path=${location.pathname.replace(/[^/]*$/, '') || '/'}; max-age=31536000; SameSite=Strict`; },
+  cur() { return this.list.find(p => p.id === this.id) || { id: this.id, name: this.id === 'main' ? 'Ich' : this.id, color: '' }; },
+  take(j) { this.list = j.profiles || []; this.scoped = !!j.scoped; this.drop = j.drop || ''; this.auth = !!j.auth; this.loaded = true; },
+  /* true, wenn der Server ein anderes Profil vorgibt als das Cookie (gelöscht oder Anmeldung nur für ein Profil) */
+  async load() {
+    try {
+      const r = await fetch('api/profiles', { cache: 'no-store' }); if (!r.ok) return false;
+      const j = await r.json(); this.take(j);
+      if (j.current && j.current !== this.id) { this.id = j.current; this.set(j.current); return true; }
+    } catch (e) { }
+    return false;
+  },
+  apply() {
+    const b = $('#prof-btn'), p = this.cur(), root = document.documentElement;
+    if (!this.loaded) { b.hidden = true; return; }
+    b.hidden = false;
+    b.innerHTML = `<span class="dot" style="background:${esc(p.color)}"></span><span>${esc(p.name)}</span><small>${this.scoped ? '' : this.list.length > 1 ? 'wechseln' : '+ Profil'}</small>`;
+    b.title = this.scoped ? 'Angemeldet für dieses Profil' : this.list.length > 1 ? 'Profil wechseln oder verwalten' : 'Weitere Profile anlegen, z. B. für die Konten der Eltern';
+    if (this.id !== 'main') { root.dataset.profile = this.id; root.style.setProperty('--prof', p.color); document.title = `Kontor · ${p.name}`; }
+    else { delete root.dataset.profile; root.style.removeProperty('--prof'); document.title = 'Kontor'; }
+  },
+  async switchTo(id) {
+    if (id === this.id) return closeDialog();
+    // Erst alles speichern, sonst landet die letzte Änderung nach dem Wechsel im falschen Profil
+    for (let i = 0; i < 40 && (Server.pending || Server.busy); i++) {
+      if (Server.pending && !Server.busy) await Server.push(); else await new Promise(r => setTimeout(r, 150));
+    }
+    if (Server.pending || Server.busy) return toast('Speichern hängt noch. Bitte gleich nochmal versuchen.');
+    this.set(id); location.reload();
+  },
+  async api(body) {
+    const r = await fetch('api/profiles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status);
+    this.take(j); this.apply(); return j;
+  }
+};
+const PROFILE_COLORS = ['#c2410c', '#7c3aed', '#2563eb', '#be185d', '#4d7c0f', '#b45309', '#0e7490', '#2f9e8f'];
+function profilesForm() {
+  const e = ED, P = Profile, nextColor = PROFILE_COLORS[(P.list.length - 1 + PROFILE_COLORS.length) % PROFILE_COLORS.length];
+  const folder = p => p.id === 'main' ? 'direkt im Eingangsordner' : `Eingangsordner/${p.id}`;
+  const row = p => {
+    const cur = p.id === P.id;
+    const pwBox = !P.auth ? `<p class="muted full">Ein eigenes Passwort geht erst, wenn für Kontor ein Passwort eingerichtet ist (Einstellungen → Sicherheit).</p>`
+      : `<div class="full row"><input type="password" id="pp-new" placeholder="Passwort, mindestens 8 Zeichen" autocomplete="new-password" aria-label="Passwort für ${esc(p.name)}">
+          <button type="button" class="primary" data-ed="ppwsave" data-id="${esc(p.id)}">Speichern</button>
+          ${p.password ? `<button type="button" data-ed="ppwdel" data-id="${esc(p.id)}">Passwort entfernen</button>` : ''}<button type="button" data-ed="ppwno">Abbrechen</button></div>
+        <p class="muted full">Anmeldung damit: Benutzername „${esc(p.name)}“ und dieses Passwort. Wer sich so anmeldet, sieht nur dieses Profil. Mit dem Kontor-Passwort siehst du weiterhin alle.</p>`;
+    return `<div class="prof-row">
+      <span class="dot" style="background:${esc(p.color)}"></span>
+      ${P.scoped ? `<b class="grow">${esc(p.name)}</b>` : `<input type="text" class="grow" data-pname="${esc(p.id)}" value="${esc(p.name)}" aria-label="Name des Profils">
+        <input type="color" data-pcolor="${esc(p.id)}" value="${esc(p.color)}" aria-label="Farbe von ${esc(p.name)}" title="Farbe">`}
+      ${cur ? '<span class="chip ok">geöffnet</span>' : `<button type="button" class="primary" data-ed="pswitch" data-id="${esc(p.id)}">Öffnen</button>`}
+      ${!P.scoped && p.id !== 'main' ? `<button type="button" data-ed="ppw" data-id="${esc(p.id)}" title="Eigenes Passwort, damit sich z. B. deine Mutter selbst anmelden kann">${p.password ? '🔑 Passwort' : 'Eigenes Passwort'}</button>
+        ${cur ? '' : `<button type="button" class="icon" data-ed="pdel" data-id="${esc(p.id)}" aria-label="Profil ${esc(p.name)} löschen" title="Profil löschen">🗑</button>`}` : ''}
+      <span class="muted full">Kontoauszüge: ${esc(folder(p))}${p.password ? ' · eigenes Passwort' : ''}</span>
+      ${e.pw === p.id ? pwBox : ''}
+      ${e.del === p.id ? `<div class="full row"><span>Profil „${esc(p.name)}“ löschen? Seine Daten wandern in den Papierkorb-Ordner des Servers, gelöscht wird nichts.</span>
+        <button type="button" class="danger" data-ed="pdel-yes" data-id="${esc(p.id)}">Ja, löschen</button><button type="button" data-ed="pdel-no">Nein</button></div>` : ''}
+    </div>`;
+  };
+  return `<form id="ed-form" class="ed" novalidate>
+    <div class="row spread"><h2>Profile</h2><button type="button" class="icon" data-ed="close" aria-label="Schließen">✕</button></div>
+    <p class="muted">${P.scoped ? 'Du bist mit dem Passwort dieses Profils angemeldet und siehst nur seine Daten.'
+      : 'Jedes Profil ist ein eigener Haushalt, z. B. die Konten deiner Mutter: eigene Konten, Buchungen, Verträge, Sicherungen und Bankzugänge. Die FinTS-Produkt-ID gilt für alle.'}</p>
+    <div class="prof-list">${P.list.map(row).join('')}</div>
+    ${P.scoped ? '' : `<h3>Neues Profil</h3>
+      <div class="row"><input type="text" id="pp-name" placeholder="z. B. Mama" aria-label="Name des neuen Profils" autocomplete="off"><input type="color" id="pp-color" value="${nextColor}" aria-label="Farbe" title="Farbe"><button type="submit" class="primary">Profil anlegen</button></div>`}
+    <div class="row spread ed-foot"><span></span><button type="button" data-ed="close">Fertig</button></div>
+  </form>`;
+}
+async function profileCreate() {
+  const name = $('#pp-name').value.trim(); if (!name) { $('#pp-name').focus(); return toast('Bitte einen Namen eingeben.'); }
+  try {
+    const j = await Profile.api({ action: 'create', name, color: $('#pp-color').value });
+    showDialog();
+    toast(`Profil „${name}“ angelegt. Es ist noch leer.`, { label: 'Jetzt öffnen', run: () => Profile.switchTo(j.id) }, 10000);
+  } catch (err) { toast(err.message, null, 8000); }
+}
+async function profileChange(t) {
+  try {
+    if (t.dataset.pname !== undefined) {
+      const name = t.value.trim(), p = Profile.list.find(x => x.id === t.dataset.pname);
+      if (!name || !p || name === p.name) { if (p) t.value = p.name; return; }
+      await Profile.api({ action: 'update', id: p.id, name }); showDialog(); toast(`Profil heißt jetzt „${name}“.`);
+    } else if (t.dataset.pcolor !== undefined) { await Profile.api({ action: 'update', id: t.dataset.pcolor, color: t.value }); showDialog(); }
+  } catch (err) { toast(err.message, null, 8000); showDialog(); }
+}
+async function profileClick(t, a) {
+  const id = t.dataset.id, p = Profile.list.find(x => x.id === id);
+  try {
+    if (a === 'pswitch') return Profile.switchTo(id);
+    if (a === 'ppw') { ED.pw = id; ED.del = null; showDialog(); const i = $('#pp-new'); if (i) i.focus(); return; }
+    if (a === 'ppwno' || a === 'pdel-no') { ED.pw = ED.del = null; return showDialog(); }
+    if (a === 'ppwsave') {
+      const v = $('#pp-new').value; if (v.length < 8) return toast('Das Passwort braucht mindestens 8 Zeichen.');
+      await Profile.api({ action: 'password', id, password: v }); ED.pw = null; showDialog();
+      return toast(`Passwort für „${p.name}“ gesetzt. Anmeldung mit dem Benutzernamen „${p.name}“.`, null, 8000);
+    }
+    if (a === 'ppwdel') { await Profile.api({ action: 'password', id, password: '' }); ED.pw = null; showDialog(); return toast(`„${p.name}“ hat kein eigenes Passwort mehr.`); }
+    if (a === 'pdel') { ED.del = id; ED.pw = null; return showDialog(); }
+    if (a === 'pdel-yes') { await Profile.api({ action: 'delete', id }); ED.del = null; showDialog(); return toast(`Profil „${p.name}“ gelöscht. Die Daten liegen im Papierkorb-Ordner des Servers.`, null, 8000); }
+  } catch (err) { toast(err.message, null, 8000); }
+}
+
+/* ---------- PIN-Tresor ----------
+   Der Server speichert FinTS-PINs auf Wunsch verschlüsselt (AES-256-GCM, Schlüssel aus dem Kontor-Passwort).
+   Die App erfährt nur, für welche Zugänge eine PIN hinterlegt ist, nie die PIN selbst. */
+const Vault = {
+  info: null,
+  async load() { try { const r = await fetch('api/vault', { cache: 'no-store' }); this.info = r.ok ? await r.json() : null; } catch (e) { this.info = null; } },
+  ident(i) { return { blz: (i.blz || '').trim(), login: (i.online.login || '').trim(), customer: (i.online.customer || '').trim() }; },
+  has(i) { const k = this.ident(i); return !!(this.info && (this.info.items || []).some(x => x.blz === k.blz && x.login === k.login && x.customer === k.customer)); },
+  usable() { return !!(this.info && this.info.usable); },
+  async forget(i) {
+    await fetch('api/vault/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(this.ident(i)) });
+    await this.load();
+  }
+};
+
 const Server = {
   ok: false, info: null, rev: null, pending: null, timer: null, busy: false, again: false, conflict: false, failed: false,
   async boot() {
@@ -686,6 +844,9 @@ const Server = {
       const j = await h.json(); if (!j || !j.ok || !('fints' in j)) return; this.info = j;
       if (j.version) $('#brand-ver').textContent = 'v' + j.version;
     } catch (e) { return; }
+    // Profil klären, bevor Daten geladen werden: der Zwischenspeicher im Browser gehört zum Profil
+    if (await Profile.load()) DB = ensureModel(Store.load());
+    Profile.apply();
     let j;
     try { const r = await fetch('api/data', { cache: 'no-store' }); if (!r.ok) throw new Error('HTTP ' + r.status); j = await r.json(); }
     catch (e) { toast('Server erreicht, aber die Daten ließen sich nicht laden: ' + e.message); return; }
@@ -741,7 +902,7 @@ function updateFoot() {
 }
 window.addEventListener('beforeunload', e => { if (Server.pending || Server.busy) { e.preventDefault(); e.returnValue = ''; } });
 const Store = {
-  KEY: 'finanzmanager-v1',
+  get KEY() { return 'finanzmanager-v1' + (Profile.id === 'main' ? '' : ':' + Profile.id); },
   local(d) { try { localStorage.setItem(this.KEY, JSON.stringify(d)); } catch (e) { } },
   empty: () => ({ version: 1, seq: 0, accounts: {}, institutes: {}, categories: {}, classes: [], tx: [], imports: [] }),
   load() {
@@ -1382,7 +1543,7 @@ function openAcct(name) {
 }
 function showDialog() {
   const d = $('#dlg');
-  if (ED.mode === 'tx' && !$('#payeelist').options.length) {
+  if ((ED.mode === 'tx' || ED.mode === 'cash') && !$('#payeelist').options.length) {
     const p = [...new Set(DB.tx.map(t => t.payee).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'de'));
     $('#payeelist').innerHTML = p.map(x => `<option value="${esc(x)}">`).join('');
   }
@@ -1391,7 +1552,7 @@ function showDialog() {
     $('#payeelist').innerHTML = p.map(x => `<option value="${esc(x)}">`).join('');
   }
   if (TOAST_EL.parentNode === d) document.body.appendChild(TOAST_EL);   // sonst löscht das Neuzeichnen die Meldung
-  d.innerHTML = ED.mode === 'tx' ? txForm() : ED.mode === 'rule' ? ruleForm() : ED.mode === 'contract' ? contractForm() : ED.mode === 'loan' ? loanForm() : ED.mode === 'inst' ? instForm() : ED.mode === 'fints' ? fintsForm() : ED.mode === 'prefs' ? prefsForm() : ED.mode === 'group' ? groupForm() : acctForm();
+  d.innerHTML = ED.mode === 'tx' ? txForm() : ED.mode === 'rule' ? ruleForm() : ED.mode === 'contract' ? contractForm() : ED.mode === 'loan' ? loanForm() : ED.mode === 'inst' ? instForm() : ED.mode === 'fints' ? fintsForm() : ED.mode === 'prefs' ? prefsForm() : ED.mode === 'group' ? groupForm() : ED.mode === 'profiles' ? profilesForm() : ED.mode === 'cash' ? cashForm() : acctForm();
   enhanceDates(d);
   if (!d.open) d.showModal();
   placeToast();
@@ -3537,6 +3698,8 @@ const Fints = {
     if (!ED || ED.mode !== 'fints') return;
     const changed = !ED.sess || ED.sess.state !== s.state || ED.sess.message !== s.message;
     ED.sess = Object.assign({}, ED.sess, s);
+    if (s.state === 'done' && s.pinSaved && !ED.pinNoted) { ED.pinNoted = true; Vault.load(); toast('PIN verschlüsselt gespeichert. Beim nächsten Abruf musst du sie nicht eingeben.', null, 7000); }
+    if (s.state === 'error' && /gespeicherte PIN wurde gelöscht/.test(s.message || '')) { ED.typePin = true; Vault.load(); }
     if (s.state === 'done' && s.result) fintsDone();
     if (changed) showDialog();
     this.poll();
@@ -3554,6 +3717,7 @@ function openFints(instId, kind) {
   const o = i.online;
   if (!/^\d{8}$/.test(i.blz || '') || !o.url || !o.login) return toast('Bitte zuerst Bankleitzahl, FinTS-Adresse und Anmeldename eintragen.');
   ED = { mode: 'fints', inst: instId, kind, sess: null, map: {}, imported: null };
+  Vault.load().then(() => { if (ED && ED.mode === 'fints' && !ED.sess) showDialog(); });
   showDialog();
 }
 const ibanKey = s => String(s || '').replace(/\s/g, '').toUpperCase();
@@ -3609,10 +3773,18 @@ function fintsForm() {
   const e = ED, i = DB.institutes[e.inst], s = e.sess;
   let body = '', foot = '';
   if (!s) {
+    const saved = Vault.has(i) && !e.typePin, V = Vault.info;
+    const note = saved ? 'Die PIN liegt verschlüsselt auf deinem Server. Der Schlüssel entsteht aus deinem Kontor-Passwort und wird nirgends gespeichert. Lehnt die Bank die PIN ab, löscht Kontor sie sofort, damit der Zugang nicht gesperrt wird.'
+      : Vault.usable() ? 'Mit Haken speichert Kontor die PIN erst nach erfolgreicher Anmeldung, verschlüsselt (AES-256) mit einem Schlüssel aus deinem Kontor-Passwort. Ohne Haken geht sie nur für diesen Abruf an deinen Server.'
+      : V && V.available === false ? 'Die PIN geht nur für diesen Abruf an deinen Server. Zum Speichern fehlt im Container die Bibliothek „cryptography“.'
+      : V ? 'Die PIN geht nur für diesen Abruf an deinen Server. Speichern lässt sie sich, sobald für Kontor ein Passwort eingerichtet ist (Einstellungen → Sicherheit): daraus entsteht der Schlüssel.'
+      : 'Die PIN geht nur für diesen Abruf an deinen Server.';
     body = `<p class="muted">Anmeldung als <b>${esc(i.online.login)}</b> bei ${esc(i.online.url)}.</p>
-      <div class="form"><label class="field"><span>PIN für das Online-Banking</span><input type="password" id="fi-pin" autocomplete="off" autofocus></label>
+      <div class="form">${saved ? `<div class="field"><span>PIN für das Online-Banking</span><p class="pin-saved">🔒 verschlüsselt gespeichert<br><button type="button" class="linkish" data-ed="typepin">Andere PIN eingeben</button> · <button type="button" class="linkish" data-ed="forgetpin">PIN löschen</button></p></div>`
+        : `<label class="field"><span>PIN für das Online-Banking</span><input type="password" id="fi-pin" autocomplete="off" autofocus></label>`}
       ${e.kind === 'fetch' ? `<label class="field"><span>Umsätze ab</span><input type="date" id="fi-since" value="${esc(i.online.lastFetch ? fintsSince(e.inst) : (i.online.since || fintsSince(e.inst)))}"></label>` : ''}</div>
-      <p class="muted">Die PIN geht nur für diesen Abruf an deinen Server und wird nirgends gespeichert.</p>`;
+      ${!saved && Vault.usable() ? `<label class="row"><input type="checkbox" id="fi-remember" ${e.remember ? 'checked' : ''}> <span>PIN verschlüsselt speichern, dann musst du sie nicht jedes Mal eingeben</span></label>` : ''}
+      <p class="muted">${note}</p>`;
     foot = '<button type="submit" class="primary">Anmelden</button>';
   } else if (s.state === 'running') body = `<p class="fi-wait"><span class="spin" aria-hidden="true"></span> ${esc(s.message)}</p>`;
   else if (s.state === 'choose') {
@@ -3652,10 +3824,12 @@ async function fintsSubmit() {
   const e = ED, s = e.sess, i = DB.institutes[e.inst];
   try {
     if (!s) {
-      const pin = $('#fi-pin').value; if (!pin) return toast('Bitte die PIN eingeben.');
+      const useSaved = Vault.has(i) && !e.typePin;
+      const pin = useSaved ? '' : $('#fi-pin').value; if (!useSaved && !pin) return toast('Bitte die PIN eingeben.');
       const since = $('#fi-since') ? $('#fi-since').value : '';
+      e.remember = !useSaved && !!($('#fi-remember') || {}).checked;
       e.sess = { state: 'running', message: 'Verbinde mit der Bank …' }; showDialog();
-      return Fints.update(await Fints.call('start', { mode: e.kind, blz: i.blz, url: i.online.url, login: i.online.login, customer: i.online.customer, mechanism: i.online.mechanism || '', since, pin }));
+      return Fints.update(await Fints.call('start', { mode: e.kind, blz: i.blz, url: i.online.url, login: i.online.login, customer: i.online.customer, mechanism: i.online.mechanism || '', since, pin, useSaved, remember: e.remember }));
     }
     if (s.state === 'choose') { const v = (document.querySelector('input[name="fi-mech"]:checked') || {}).value; return Fints.update(await Fints.call(s.id + '/answer', { mechanism: v, q: s.ask.q })); }
     if (s.state === 'medium') { const v = (document.querySelector('input[name="fi-medium"]:checked') || {}).value; return Fints.update(await Fints.call(s.id + '/answer', { medium: +v, q: s.ask.q })); }
@@ -3666,7 +3840,10 @@ async function fintsSubmit() {
       return Fints.update(await Fints.call(s.id + '/answer', s.ask.decoupled ? { confirm: true, q: s.ask.q } : { tan, q: s.ask.q }));
     }
     if (s.state === 'done' && e.kind === 'fetch' && !e.imported) return fintsImport();
-  } catch (err) { Fints.update({ state: 'error', message: err.message }); }
+  } catch (err) {
+    if (/gespeicherte PIN/i.test(err.message)) { await Vault.load(); if (ED && ED.mode === 'fints') ED.typePin = true; }
+    Fints.update({ state: 'error', message: err.message });
+  }
 }
 function fintsImport() {
   const e = ED, r = e.sess.result, i = DB.institutes[e.inst], impId = 'i' + Date.now(), added = [], lines = [];
@@ -4936,6 +5113,159 @@ Views.depot = () => {
 };
 
 /* ---------- Kontakte: Institute und Verträge mit ihren Kontaktdaten ---------- */
+/* ---------- Kassenbuch ----------
+   Bargeldkonten (Kontoart „Bargeld“) mit laufendem Bestand nach jeder Buchung, dazu eine Schnellerfassung,
+   die auch am Handy gut geht: Betrag, Art, Kategorie antippen, fertig. */
+const cashAccts = () => Object.values(DB.accounts).filter(a => a.type === 'Cash' && !a.inactive).sort((a, b) => a.name.localeCompare(b.name, 'de'));
+const cashBalance = name => DB.tx.reduce((s, t) => t.acct === name ? s + t.amount : s, (DB.accounts[name] || {}).opening || 0);
+const ATM_RULE = 'Geldautomat|Bargeldauszahlung|Barauszahlung|Bargeldabhebung|Auszahlung GA\\b|\\bGAA\\b|Cash ?withdrawal';
+Views.kasse = () => {
+  const list = cashAccts();
+  if (!list.length) return `<div class="row spread"><h1>Kassenbuch</h1></div>
+    <div class="panel"><h2>Noch kein Bargeldkonto</h2>
+      <p>Im Kassenbuch erfasst du Einnahmen und Ausgaben in bar und siehst nach jeder Buchung den Bestand. Dafür brauchst du ein Konto der Art „Bargeld“, z. B. für dein Portemonnaie oder eine Haushaltskasse.</p>
+      <div class="row"><button class="primary" id="cash-create">Bargeldkonto anlegen</button></div></div>`;
+  const K = UI.kasse = Object.assign({ acct: '', month: TODAY.slice(0, 7) }, UI.kasse);
+  if (!list.some(a => a.name === K.acct)) K.acct = list[0].name;
+  const a = DB.accounts[K.acct];
+  const txs = DB.tx.filter(t => t.acct === a.name).sort((x, y) => x.date.localeCompare(y.date) || x.id - y.id);
+  let bal = a.opening || 0;
+  const rows = txs.map(t => ({ t, bal: bal += t.amount }));
+  const months = [...new Set(txs.map(t => t.date.slice(0, 7)).concat(TODAY.slice(0, 7)))].sort().reverse();
+  const shown = K.month ? rows.filter(r => r.t.date.slice(0, 7) === K.month) : rows;
+  const before = K.month ? rows.filter(r => r.t.date.slice(0, 7) < K.month) : [];
+  const carry = before.length ? before[before.length - 1].bal : (a.opening || 0);
+  const inc = shown.reduce((s, r) => s + Math.max(0, r.t.amount), 0), out = shown.reduce((s, r) => s + Math.min(0, r.t.amount), 0);
+  const mLabel = m => `${MONTHS[+m.slice(5) - 1]} ${m.slice(0, 4)}`;
+  const what = t => t.transfer ? `<span class="chip ${t.amount < 0 ? 'tout' : 'tin'}">${t.amount < 0 ? '→ ' : '← '}${esc(t.transfer)}</span>`
+    : t.splits && t.splits.length ? '<span class="chip">aufgeteilt</span>' : t.category ? `<span class="cat-cell">${catIcon(t.category)}<span>${esc(t.category)}</span></span>` : '<span class="muted">ohne Kategorie</span>';
+  const rule = DB.rules.find(r => r.transfer === a.name && r.op === 'regex' && r.value === ATM_RULE);
+  return `<div class="row spread"><h1>Kassenbuch</h1><div class="row no-print"><button data-print="1" title="Das Kassenbuch drucken oder als PDF speichern">Drucken</button><button class="primary" data-cashquick="1">+ Bargeld erfassen</button></div></div>
+    <div class="row">${list.length > 1 ? `<label class="row">Kasse <select id="ka-acct">${list.map(x => `<option ${x.name === a.name ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>` : `<b>${esc(a.name)}</b>`}
+      <label class="row">Monat <select id="ka-month"><option value="">Alle</option>${months.map(m => `<option value="${m}" ${m === K.month ? 'selected' : ''}>${mLabel(m)}</option>`).join('')}</select></label></div>
+    ${txs.length ? '' : `<div class="panel"><h2>Wie viel Bargeld hast du gerade?</h2>
+      <div class="row"><input type="text" id="ka-open" inputmode="decimal" placeholder="0,00" value="${a.opening ? amtDE(a.opening) : ''}" style="width:140px;text-align:right" aria-label="Aktueller Bestand in Euro"> €
+        <button class="primary" id="ka-open-save">Als Anfangsbestand übernehmen</button></div>
+      <p class="muted">Danach erfasst du jede Einnahme und Ausgabe, und das Kassenbuch zeigt den Bestand nach jeder Buchung.</p></div>`}
+    <div class="kpis">
+      <div class="kpi"><div class="label">Bestand jetzt</div><div class="value num ${moneyCls(bal)}">${money(bal)}</div></div>
+      <div class="kpi"><div class="label">${K.month ? 'Übertrag' : 'Anfangsbestand'}</div><div class="value num">${money(carry)}</div></div>
+      <div class="kpi"><div class="label">Einnahmen${K.month ? ' im Monat' : ''}</div><div class="value num pos">${money(inc)}</div><div class="sub muted">inkl. Abhebungen</div></div>
+      <div class="kpi"><div class="label">Ausgaben${K.month ? ' im Monat' : ''}</div><div class="value num neg">${money(out)}</div></div>
+    </div>
+    <div class="panel"><div class="table-wrap"><table class="cashbook"><thead><tr><th>Datum</th><th>Text</th><th>Kategorie</th><th class="r">Einnahme</th><th class="r">Ausgabe</th><th class="r">Bestand</th><th class="no-print"></th></tr></thead><tbody>
+      <tr class="carry"><td>${K.month ? dDE(K.month + '-01') : ''}</td><td colspan="4">${K.month ? 'Übertrag' : 'Anfangsbestand'}</td><td class="r num">${money(carry)}</td><td class="no-print"></td></tr>
+      ${shown.map(({ t, bal: b }) => `<tr data-row="${t.id}"><td class="num">${dDE(t.date)}</td><td>${esc(displayPayee(t) || (t.transfer ? 'Umbuchung' : ''))}${t.memo ? `<span class="sub">${esc(t.memo)}</span>` : ''}</td><td>${what(t)}</td>
+        <td class="r num pos">${t.amount > 0 ? money(t.amount) : ''}</td><td class="r num neg">${t.amount < 0 ? money(-t.amount) : ''}</td><td class="r num bal ${moneyCls(b)}">${money(b)}</td>
+        <td class="no-print"><button class="icon" data-edit="${t.id}" aria-label="Buchung bearbeiten" title="Bearbeiten">✎</button></td></tr>`).join('')}
+      </tbody></table></div>
+      ${shown.length ? '' : `<p class="muted">Keine Buchungen${K.month ? ' in diesem Monat' : ''}. Über „+ Bargeld erfassen“ trägst du die erste ein.</p>`}</div>
+    <div class="panel no-print"><h2>Abhebungen automatisch übernehmen</h2>
+      <p class="muted">Abhebungen am Geldautomaten kann Kontor beim Import der Kontoauszüge automatisch als Umbuchung in „${esc(a.name)}“ buchen. Dann steigt der Bestand im Kassenbuch, ohne dass du etwas eintippen musst. Das gilt für neu importierte Buchungen, bisherige bleiben, wie sie sind. Hast du eine Abhebung schon über „Abgehoben“ erfasst, erkennt der Import sie als vorhanden.</p>
+      ${rule ? `<p>✓ Die Regel ist ${rule.active ? 'aktiv' : 'angelegt, aber abgeschaltet'}. <a href="#regeln">Zu den Regeln</a></p>` : '<div class="row"><button id="cash-atmrule">Regel anlegen</button></div>'}</div>`;
+};
+function createCashAcct() {
+  let name = 'Bargeld', n = 2; while (DB.accounts[name]) name = 'Bargeld ' + n++;
+  DB.accounts[name] = { name, type: 'Cash', desc: 'Portemonnaie', opening: 0, inactive: false, iban: '', number: '', institute: '' };
+  UI.kasse = Object.assign(UI.kasse || {}, { acct: name });
+  save(); render();
+  const el = $('#ka-open'); if (el) el.focus();
+  toast(`Bargeldkonto „${name}“ angelegt.`);
+}
+function saveCashOpening() {
+  const a = DB.accounts[(UI.kasse || {}).acct]; if (!a) return;
+  let v; try { v = QIF.amount($('#ka-open').value.trim() || '0'); } catch (err) { return toast('Betrag nicht lesbar.'); }
+  a.opening = v; a.locked = true; save(); render();
+  toast(`Anfangsbestand ${money(v)} übernommen.`);
+}
+function createAtmRule() {
+  const a = DB.accounts[(UI.kasse || {}).acct] || cashAccts()[0]; if (!a) return;
+  // vorne einfügen, damit sie vor älteren Regeln wie „Geldautomat → Barentnahme“ greift
+  DB.rules.unshift(newRule({ field: 'any', op: 'regex', value: ATM_RULE, sign: 'out', transfer: a.name }));
+  save(); render();
+  toast(`Regel angelegt: Abhebungen werden beim Import als Umbuchung nach „${a.name}“ gebucht. Unter Regeln lässt sie sich mit ▶ auch auf ältere Buchungen anwenden.`, null, 10000);
+}
+function openCash(preset) {
+  const list = cashAccts();
+  if (!list.length) { location.hash = 'kasse'; return toast('Lege zuerst ein Bargeldkonto an.'); }
+  const acct = UI.kasse && list.some(a => a.name === UI.kasse.acct) ? UI.kasse.acct : list[0].name;
+  const bank = Object.values(DB.accounts).find(a => !a.inactive && a.type === 'Bank');
+  ED = Object.assign({ mode: 'cash', acct, kind: 'out', amount: '', category: '', payee: '', memo: '', date: TODAY, other: bank ? bank.name : '' }, preset || {});
+  showDialog();
+}
+/* Kategorien zum Antippen: die häufigsten in Bargeldkonten, aufgefüllt mit den häufigsten überhaupt */
+function cashCats(kind) {
+  const cnt = {}, all = {}, inc = kind === 'in';
+  for (const t of DB.tx) {
+    if (!t.category || t.transfer || (t.amount > 0) !== inc) continue;
+    all[t.category] = (all[t.category] || 0) + 1;
+    if ((DB.accounts[t.acct] || {}).type === 'Cash') cnt[t.category] = (cnt[t.category] || 0) + 1;
+  }
+  const top = Object.entries(cnt).sort((a, b) => b[1] - a[1]).map(x => x[0]).slice(0, 8);
+  for (const [c] of Object.entries(all).sort((a, b) => b[1] - a[1])) { if (top.length >= 8) break; if (!top.includes(c)) top.push(c); }
+  return top;
+}
+function cashForm() {
+  const e = ED, list = cashAccts();
+  const banks = Object.values(DB.accounts).filter(a => !a.inactive && ['Bank', 'CCard', 'Oth T', 'Save'].includes(a.type)).sort((a, b) => a.name.localeCompare(b.name, 'de'));
+  const kinds = { out: 'Ausgabe', in: 'Einnahme', tin: 'Abgehoben' };
+  const cats = e.kind === 'tin' ? [] : cashCats(e.kind);
+  if (e.category && !cats.includes(e.category)) cats.unshift(e.category);
+  return `<form id="ed-form" class="ed" novalidate>
+    <div class="row spread"><h2>Bargeld erfassen</h2><button type="button" class="icon" data-ed="close" aria-label="Schließen">✕</button></div>
+    <div class="seg" role="radiogroup" aria-label="Art">${Object.entries(kinds).map(([k, l]) => `<label><input type="radio" name="ca-kind" value="${k}" ${e.kind === k ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div>
+    <label class="field"><span>Betrag in €</span><input type="text" id="ca-amount" class="cash-amount" inputmode="decimal" placeholder="0,00" value="${esc(e.amount)}" autocomplete="off" autofocus></label>
+    ${e.kind === 'tin' ? `<label class="field"><span>Abgehoben von</span><select id="ca-other">${banks.map(a => `<option ${a.name === e.other ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
+        <p class="muted">Bucht die Abhebung als Umbuchung vom Konto in die Kasse. Kommt sie später mit dem Kontoauszug, erkennt der Import sie als vorhanden.</p>`
+      : `<div class="field"><span>Kategorie</span>${cats.length ? `<div class="cash-cats">${cats.map(c => `<button type="button" data-ed="cashcat" data-cat="${esc(c)}" class="${c === e.category ? 'on' : ''}" aria-pressed="${c === e.category}" title="${esc(c)}">${catIcon(c, true)}<span>${esc(c.split(':').pop())}</span></button>`).join('')}</div>` : ''}
+        <input type="text" id="ca-cat" list="catlist" value="${esc(e.category)}" placeholder="${cats.length ? 'oder eintippen' : 'z. B. Lebensmittel'}" aria-label="Kategorie"></div>
+        <label class="field"><span>Wo oder wofür (optional)</span><input type="text" id="ca-payee" list="payeelist" value="${esc(e.payee)}" placeholder="z. B. Bäckerei"></label>`}
+    <details ${e.more ? 'open' : ''} id="ca-more"><summary>Datum${list.length > 1 ? ', Kasse' : ''} und Notiz</summary><div class="form">
+      <label class="field"><span>Datum</span><input type="date" id="ca-date" value="${esc(e.date)}"></label>
+      ${list.length > 1 ? `<label class="field"><span>Kasse</span><select id="ca-acct">${list.map(a => `<option ${a.name === e.acct ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>` : ''}
+      <label class="field wide"><span>Notiz</span><input type="text" id="ca-memo" value="${esc(e.memo)}"></label></div></details>
+    <div class="row spread ed-foot"><span class="muted">${esc(e.acct)}: ${money(cashBalance(e.acct))}</span>
+      <div class="row"><button type="button" data-ed="cashmore" title="Speichern und gleich die nächste erfassen">Speichern + nächste</button><button type="submit" class="primary">Speichern</button></div></div>
+  </form>`;
+}
+function readCash() {
+  const e = ED, v = id => { const el = $('#' + id); return el ? el.value : undefined; };
+  const k = $('input[name="ca-kind"]:checked'); if (k) e.kind = k.value;
+  e.amount = v('ca-amount') ?? e.amount; e.category = (v('ca-cat') ?? e.category).trim(); e.payee = (v('ca-payee') ?? e.payee).trim();
+  e.other = v('ca-other') ?? e.other; e.date = v('ca-date') ?? e.date; e.acct = v('ca-acct') ?? e.acct; e.memo = (v('ca-memo') ?? e.memo).trim();
+  const d = $('#ca-more'); if (d) e.more = d.open;
+}
+function saveCash(more) {
+  readCash();
+  const e = ED;
+  let amt; try { amt = Math.abs(QIF.amount(String(e.amount || '0'))); } catch (err) { amt = NaN; }
+  if (!(amt > 0)) { toast('Bitte einen Betrag eingeben.'); const el = $('#ca-amount'); if (el) el.focus(); return; }
+  if (!DB.accounts[e.acct]) return toast('Bitte eine Kasse wählen.');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(e.date)) return toast('Bitte ein gültiges Datum eingeben.');
+  const mk = (acct, amount) => { const t = { id: ++DB.seq, imp: null, number: '', cleared: '', acct, date: e.date, amount, payee: '', memo: e.memo, category: '', cls: '', transfer: null, splits: [], tags: [] }; t.key = 'm' + t.id; DB.tx.push(t); return t; };
+  let msg;
+  if (e.kind === 'tin') {
+    if (!e.other || !DB.accounts[e.other] || e.other === e.acct) return toast('Bitte das Konto wählen, von dem du abgehoben hast.');
+    const a = mk(e.acct, amt), b = mk(e.other, -amt);
+    Object.assign(a, { transfer: e.other, link: b.id, payee: 'Bargeldabhebung' }); Object.assign(b, { transfer: e.acct, link: a.id, payee: 'Bargeldabhebung' });
+    msg = `${money(amt)} von „${e.other}“ abgehoben.`;
+  } else {
+    const t = mk(e.acct, e.kind === 'out' ? -amt : amt);
+    Object.assign(t, { payee: e.payee, category: e.category });
+    let ruled = null;
+    if (!t.category) { const r = ruleFor(t); if (r && !r.transfer) { applyRuleTo(r, t); ruled = r; } }
+    if (t.category && !DB.categories[t.category]) DB.categories[t.category] = { name: t.category, income: t.amount > 0, desc: '' };
+    msg = `${e.kind === 'out' ? 'Ausgabe' : 'Einnahme'} ${money(amt)}${t.category ? ' · ' + t.category : ''}${ruled ? ' (per Regel)' : ''} erfasst.`;
+  }
+  DB.tx.sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
+  UI.kasse = Object.assign(UI.kasse || {}, { acct: e.acct });
+  $('#payeelist').innerHTML = '';
+  save(); render();
+  msg += ` Bestand ${e.acct}: ${money(cashBalance(e.acct))}.`;
+  if (more) { Object.assign(ED, { amount: '', payee: '', memo: '', category: '' }); showDialog(); }
+  else closeDialog();
+  toast(msg, null, 6000);
+}
 Views.kontakte = () => {
   const insts = Object.values(DB.institutes || {}).sort((a, b) => a.name.localeCompare(b.name, 'de'));
   const accts = id => Object.values(DB.accounts).filter(a => a.institute === id).sort((a, b) => (a.inactive - b.inactive) || a.name.localeCompare(b.name, 'de'));
@@ -5411,6 +5741,7 @@ function render() {
   enhanceDates($('#main'));
   const n = contractAlerts().length, b = $('#co-badge');
   b.hidden = !n; b.textContent = n; b.title = n ? `${n} Kündigungsfristen bald fällig` : '';
+  $('#cash-quick').hidden = !cashAccts().length;
   accessBanner();
 }
 
@@ -5423,7 +5754,7 @@ window.addEventListener('beforeprint', () => {
   const view = location.hash.slice(1) || 'uebersicht', title = ($('#nav a[aria-current="page"]') || {}).textContent || 'Kontor';
   if (view === 'buchungen' && UI.limit < 100000) { printLimit = UI.limit; UI.limit = 100000; render(); }
   const f = UI.f, filt = view === 'buchungen' ? [f.acct, f.month, f.cat && f.cat.replace(/^__none$/, 'ohne Kategorie'), f.tag, f.q && '„' + f.q + '“', f.kind && KIND_FILTERS[f.kind]].filter(Boolean).join(' · ') : '';
-  $('#main').insertAdjacentHTML('afterbegin', `<p class="print-head" id="print-head">Kontor · ${esc(title.trim())}${filt ? ' · ' + esc(filt) : ''} · gedruckt am ${dDE(TODAY)}</p>`);
+  $('#main').insertAdjacentHTML('afterbegin', `<p class="print-head" id="print-head">Kontor${Profile.id !== 'main' ? ' · ' + esc(Profile.cur().name) : ''} · ${esc(title.trim())}${filt ? ' · ' + esc(filt) : ''} · gedruckt am ${dDE(TODAY)}</p>`);
 });
 window.addEventListener('afterprint', () => {
   const h = $('#print-head'); if (h) h.remove();
@@ -5435,6 +5766,7 @@ document.addEventListener('change', e => {
   const t = e.target;
   if (t.closest('#dlg')) return dialogChange(t);
   if (t.id === 'year') { UI.year = t.value; render(); }
+  else if (t.id === 'ka-month' || t.id === 'ka-acct') { UI.kasse[t.id === 'ka-month' ? 'month' : 'acct'] = t.value; render(); }
   else if (/^ex-(kind|year|acct|format|splits|inactive)$/.test(t.id)) {
     const k = t.id.slice(3);
     UI.exp[k] = t.type === 'checkbox' ? t.checked : t.value;
@@ -5585,6 +5917,8 @@ function dialogChange(t) {
     return;
   }
   if (ED.mode === 'prefs') { if (/^pf-/.test(t.name)) { Prefs.set(t.name.slice(3), t.value); showDialog(); } return; }
+  if (ED.mode === 'profiles') return profileChange(t);
+  if (ED.mode === 'cash') { if (t.name === 'ca-kind' || t.id === 'ca-acct') { readCash(); showDialog(); } return; }
   if (ED.mode === 'acct') {
     if (t.id === 'ac-inst' && t.value === '__new') { readAcct(); openInst(null, { back: Object.assign({}, ED) }); }
     else if (t.id === 'ac-type' || t.id === 'pe-kind' || t.id === 'pe-date' || t.id === 'pe-contract' || /^(rt|pf|fc)-/.test(t.id)) { readAcct(); showDialog(); }
@@ -5616,7 +5950,7 @@ document.addEventListener('submit', e => {
   e.preventDefault();
   // Enter im Bestätigungsfeld fürs Löschen bestätigt das Löschen, nicht das Speichern
   if (document.activeElement && document.activeElement.id === 'del-confirm-name') { const b = $('#dlg [data-ed="del-yes"]'); if (b) b.click(); return; }
-  if (ED && ED.mode === 'tx') saveTx(); else if (ED && ED.mode === 'acct') saveAcct(); else if (ED && ED.mode === 'rule') saveRule(); else if (ED && ED.mode === 'contract') saveContract(); else if (ED && ED.mode === 'loan') saveLoan(); else if (ED && ED.mode === 'inst') saveInst(); else if (ED && ED.mode === 'fints') fintsSubmit(); else if (ED && ED.mode === 'group') saveGroup();
+  if (ED && ED.mode === 'tx') saveTx(); else if (ED && ED.mode === 'acct') saveAcct(); else if (ED && ED.mode === 'rule') saveRule(); else if (ED && ED.mode === 'contract') saveContract(); else if (ED && ED.mode === 'loan') saveLoan(); else if (ED && ED.mode === 'inst') saveInst(); else if (ED && ED.mode === 'fints') fintsSubmit(); else if (ED && ED.mode === 'group') saveGroup(); else if (ED && ED.mode === 'cash') saveCash(false); else if (ED && ED.mode === 'profiles') profileCreate();
 });
 document.addEventListener('dblclick', e => {
   const tr = e.target.closest('tr[data-row]');
@@ -5642,7 +5976,18 @@ $('#dlg').addEventListener('close', () => {
 function editorClick(t) {
   const a = t.dataset.ed;
   if (a === 'close') { if ((ED.mode === 'inst' || ED.mode === 'contract') && ED.back) { ED = ED.back; return showDialog(); } return closeDialog(); }
-  if (ED.mode === 'fints') { if (a === 'retry') { Object.assign(ED, { sess: null, doneSeen: false, imported: null }); showDialog(); } return; }
+  if (ED.mode === 'fints') {
+    if (a === 'retry') { Object.assign(ED, { sess: null, doneSeen: false, imported: null, pinNoted: false }); showDialog(); }
+    else if (a === 'typepin') { ED.typePin = true; showDialog(); }
+    else if (a === 'forgetpin') { const i = DB.institutes[ED.inst]; Vault.forget(i).then(() => { if (ED && ED.mode === 'fints') { ED.typePin = false; showDialog(); } toast('Gespeicherte PIN gelöscht.'); }).catch(err => toast('Löschen ging nicht: ' + err.message)); }
+    return;
+  }
+  if (ED.mode === 'profiles') return profileClick(t, a);
+  if (ED.mode === 'cash') {
+    if (a === 'cashcat') { readCash(); ED.category = ED.category === t.dataset.cat ? '' : t.dataset.cat; showDialog(); }
+    else if (a === 'cashmore') saveCash(true);
+    return;
+  }
   if (ED.mode === 'rule') return;
   if (ED.mode === 'loan') {
     readLoan();
@@ -5766,6 +6111,11 @@ document.addEventListener('click', e => {
     return bulkTag(g, true);
   }
   if (t.id === 'prefs-open') { ED = { mode: 'prefs' }; return showDialog(); }
+  if (t.id === 'prof-btn') { ED = { mode: 'profiles' }; return showDialog(); }
+  if (t.id === 'cash-quick' || t.dataset.cashquick) return openCash();
+  if (t.id === 'cash-create') return createCashAcct();
+  if (t.id === 'cash-atmrule') return createAtmRule();
+  if (t.id === 'ka-open-save') return saveCashOpening();
   if (t.id === 'drop-run') return Drop.run(true);
   if (t.dataset.inimport || t.dataset.instore || t.dataset.inretry || t.dataset.intrash || t.dataset.inrcpt) {
     const i = +(t.dataset.inimport || t.dataset.instore || t.dataset.inretry || t.dataset.intrash || t.dataset.inrcpt), r = Drop.state && Drop.state.inbox[i]; if (!r) return;

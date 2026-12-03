@@ -6,7 +6,9 @@ Verträge und Abos, Kredite, Depot mit aktuellen Kursen. Die Daten bleiben auf d
 ## Funktionen
 
 - **Import:** Quicken (QIF), CSV vieler Banken mit Duplikaterkennung und Saldoabgleich, Trade Republic (Cash-Konto und Depot getrennt), PayPal (eigenes Konto mit Händlern, Aufladungen werden mit der Abbuchung im Girokonto verknüpft)
-- **Online-Abruf per FinTS/HBCI** mit TAN-Freigabe (pushTAN, photoTAN, chipTAN manuell). Die PIN wird nie gespeichert.
+- **Online-Abruf per FinTS/HBCI** mit TAN-Freigabe (pushTAN, photoTAN, chipTAN manuell). Die PIN kann auf Wunsch gespeichert werden, verschlüsselt (AES-256-GCM) mit einem Schlüssel aus dem Kontor-Passwort, nie im Klartext.
+- **Profile** für getrennte Haushalte (z. B. die Konten der Eltern): Umschalten per Symbol oben, je Profil eigene Daten, Sicherungen, FinTS-Zugänge und Eingangsordner, auf Wunsch mit eigenem Passwort
+- **Bargeld und Kassenbuch:** schnelle Erfassung auch am Handy, Kassenbuch mit laufendem Bestand, Abhebungen am Automaten per Regel als Umbuchung ins Bargeld
 - **Umbuchungen** zwischen eigenen Konten, automatisch verknüpft und abgeglichen
 - **Belege an Buchungen** (Rechnungen, Fotos): im Buchungsdialog oder beim Hochladen mit Vorschlägen aus dem Dateinamen
 - **Sparen und Tilgung** getrennt von den Ausgaben: Umbuchungen auf Spar-, Depot- und Rentenkonten zählen als Sparen, Kreditraten als Tilgung plus Zinsen
@@ -19,6 +21,7 @@ Verträge und Abos, Kredite, Depot mit aktuellen Kursen. Die Daten bleiben auf d
 - **Verträge und Abos** mit Kündigungsfristen, Erkennung aus wiederkehrenden Zahlungen
 - **Kredite** mit Tilgungsplan und Sondertilgung
 - **Depot** mit Positionen, Einstand, aktuellem Kurs (über onvista, es wird nur die ISIN übertragen) und Gewinn/Verlust
+- **Drucken und CSV-Export** der Listen und Auswertungen
 - **Backup** als JSON, stündliche, tägliche und Sicherungen vor jedem Update auf dem Server
 
 ## Aufbau
