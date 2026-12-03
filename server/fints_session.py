@@ -21,7 +21,9 @@ import sys
 import threading
 import time
 import uuid
+import xml.etree.ElementTree as ET
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 
 PRODUCT_ID = os.environ.get('FINTS_PRODUCT_ID', '').strip()
 WAIT_SECONDS = 300          # so lange wartet ein Abruf auf TAN oder Auswahl
@@ -225,6 +227,65 @@ def _tx_row(t):
     }
 
 
+def _camt_rows(docs):
+    """Gebuchte Umsätze aus camt.052-XML (HKCAZ), gleiche Felder wie _tx_row"""
+    rows = []
+    for doc in docs or []:
+        if isinstance(doc, str):
+            doc = doc.encode('utf-8')
+        try:
+            root = ET.fromstring(doc)
+        except ET.ParseError:
+            continue
+        # Namensräume entfernen, damit die Pfade lesbar bleiben
+        for el in root.iter():
+            if isinstance(el.tag, str) and '}' in el.tag:
+                el.tag = el.tag.split('}', 1)[1]
+
+        def txt(node, path):
+            if node is None:
+                return ''
+            el = node.find(path)
+            return (el.text or '').strip() if el is not None and el.text else ''
+
+        for n in root.iter('Ntry'):
+            sts = txt(n, 'Sts') or txt(n, 'Sts/Cd')
+            if sts and sts != 'BOOK':
+                continue
+            amt = n.find('Amt')
+            try:
+                cents = int((Decimal(amt.text.strip()) * 100).to_integral_value())
+            except Exception:
+                continue
+            debit = txt(n, 'CdtDbtInd') == 'DBIT'
+            if txt(n, 'RvslInd') == 'true':
+                debit = not debit
+            if debit:
+                cents = -cents
+            day = txt(n, 'BookgDt/Dt') or txt(n, 'BookgDt/DtTm')[:10] or txt(n, 'ValDt/Dt')
+            tx = n.find('NtryDtls/TxDtls')
+            # Gegenpartei: bei Abbuchung der Empfänger, bei Gutschrift der Zahler
+            side = 'Cdtr' if debit else 'Dbtr'
+            payee = (txt(tx, f'RltdPties/{side}/Nm') or txt(tx, f'RltdPties/Ultmt{side}/Nm'))
+            iban = txt(tx, f'RltdPties/{side}Acct/Id/IBAN')
+            purpose = ' '.join(e.text.strip() for e in (tx.findall('RmtInf/Ustrd') if tx is not None else [])
+                               if e.text and e.text.strip())
+            posting = txt(n, 'AddtlNtryInf') or txt(tx, 'AddtlTxInf')
+            ref = txt(tx, 'Refs/EndToEndId')
+            if ref.upper() == 'NOTPROVIDED':
+                ref = ''
+            purpose = re.sub(r'\s+', ' ', purpose).strip()
+            memo = ' · '.join(x for x in [purpose, posting if posting and posting != payee else ''] if x)
+            rows.append({'date': day, 'amount': cents, 'payee': payee or posting, 'memo': memo,
+                         'iban': iban.replace(' ', ''), 'ref': ref})
+    return rows
+
+
+def _no_mt940(e):
+    """Bank bietet keine Umsätze als MT940 (HKKAZ) an, nur camt (HKCAZ), z. B. Atruvia-Banken"""
+    return 'HIKAZS' in str(e)
+
+
 def _bank_text(msgs, codes=('9', '3')):
     """Fehler- und Hinweismeldungen der Bank, ohne Doppelte, für die Anzeige"""
     out = []
@@ -333,8 +394,16 @@ def run(s, cfg, pin, state_dir):
                     row['balance'] = {'amount': _money(getattr(bal, 'amount', None)),
                                       'date': bd.isoformat() if hasattr(bd, 'isoformat') else date.today().isoformat()}
                 s.step(f'Umsätze {row["iban"] or row["number"]} seit {since:%d.%m.%Y} …')
-                txs = _handle_tan(s, client, client.get_transactions(acc, since, date.today()))
-                row['tx'] = [_tx_row(t) for t in (txs or [])]
+                try:
+                    txs = _handle_tan(s, client, client.get_transactions(acc, since, date.today()))
+                    row['tx'] = [_tx_row(t) for t in (txs or [])]
+                except Exception as e:
+                    if not _no_mt940(e):
+                        raise
+                    _flog.info('FinTS: Bank ohne HKKAZ, Abruf als camt (HKCAZ)')
+                    res = _handle_tan(s, client, client.get_transactions_xml(acc, since, date.today()))
+                    booked = res[0] if isinstance(res, (tuple, list)) and res else []
+                    row['tx'] = _camt_rows(booked)
 
             for acc in accounts:
                 row = {'iban': getattr(acc, 'iban', '') or '', 'number': getattr(acc, 'accountnumber', '') or '',
