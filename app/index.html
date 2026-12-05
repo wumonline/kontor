@@ -343,6 +343,9 @@ fieldset.sec h3 { margin: 6px 0 0; font-size: 1rem; }
 table.cashbook td.bal { font-weight: 600; }
 table.cashbook tr.carry td { color: var(--muted); font-style: italic; }
 .pin-saved { margin: 0; }
+.sync-panel h2 { margin-bottom: 2px; } .sync-panel p { margin: 0; }
+.sync-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.sync-sum { padding-left: 18px; } .sync-sum li { margin: 0 0 10px; }
 .access-banner { border: 2px dashed var(--warn); background: var(--warn-soft); color: var(--fg); border-radius: 10px; padding: 10px 14px; }
 
 /* ---------- Stil „Comic“: dicke Tusche-Konturen, harte Schatten, warmes Papier ---------- */
@@ -1552,14 +1555,14 @@ function showDialog() {
     $('#payeelist').innerHTML = p.map(x => `<option value="${esc(x)}">`).join('');
   }
   if (TOAST_EL.parentNode === d) document.body.appendChild(TOAST_EL);   // sonst löscht das Neuzeichnen die Meldung
-  d.innerHTML = ED.mode === 'tx' ? txForm() : ED.mode === 'rule' ? ruleForm() : ED.mode === 'contract' ? contractForm() : ED.mode === 'loan' ? loanForm() : ED.mode === 'inst' ? instForm() : ED.mode === 'fints' ? fintsForm() : ED.mode === 'prefs' ? prefsForm() : ED.mode === 'group' ? groupForm() : ED.mode === 'profiles' ? profilesForm() : ED.mode === 'cash' ? cashForm() : acctForm();
+  d.innerHTML = ED.mode === 'tx' ? txForm() : ED.mode === 'rule' ? ruleForm() : ED.mode === 'contract' ? contractForm() : ED.mode === 'loan' ? loanForm() : ED.mode === 'inst' ? instForm() : ED.mode === 'fints' ? fintsForm() : ED.mode === 'prefs' ? prefsForm() : ED.mode === 'group' ? groupForm() : ED.mode === 'profiles' ? profilesForm() : ED.mode === 'cash' ? cashForm() : ED.mode === 'syncsum' ? syncSumForm() : acctForm();
   enhanceDates(d);
   if (!d.open) d.showModal();
   placeToast();
   const first = d.querySelector('[autofocus]'); if (first) first.focus();
   updateRest(); updateRulePreview(); updateContractPreview(); updateLoanPreview(); markLoanMissing();
 }
-function closeDialog() { Fints.stop(); const d = $('#dlg'); if (d.open) d.close(); ED = null; }
+function closeDialog() { Fints.stop(); SYNC = null; const d = $('#dlg'); if (d.open) d.close(); ED = null; }
 
 function txForm() {
   const e = ED, tr = isTransferKind(e.kind);
@@ -3701,6 +3704,11 @@ const Fints = {
     if (s.state === 'done' && s.pinSaved && !ED.pinNoted) { ED.pinNoted = true; Vault.load(); toast('PIN verschlüsselt gespeichert. Beim nächsten Abruf musst du sie nicht eingeben.', null, 7000); }
     if (s.state === 'error' && /gespeicherte PIN wurde gelöscht/.test(s.message || '')) { ED.typePin = true; Vault.load(); }
     if (s.state === 'done' && s.result) fintsDone();
+    // Alle abrufen: zugeordnete Konten gleich übernehmen und zur nächsten Bank
+    if (SYNC && ED.kind === 'fetch' && s.state === 'done' && s.result && !ED.imported && !ED.autoTried) {
+      ED.autoTried = true;
+      if (s.result.accounts.some(a => ED.map[a.iban || a.number])) return fintsImport();
+    }
     if (changed) showDialog();
     this.poll();
   },
@@ -3803,13 +3811,13 @@ function fintsForm() {
     foot = `<button type="submit" class="primary">${a.decoupled ? 'Freigegeben' : 'TAN senden'}</button>`;
   } else if (s.state === 'error') {
     body = `<p class="neg">${esc(s.message)}</p>`;
-    foot = '<button type="button" data-ed="retry">Nochmal</button>';
+    foot = '<button type="button" data-ed="retry">Nochmal</button>' + (SYNC ? `<button type="button" class="primary" data-ed="syncskip">${SYNC.queue.length ? 'Weiter mit der nächsten Bank' : 'Zur Zusammenfassung'}</button>` : '');
   } else if (s.state === 'done') {
     body = fintsResult();
-    if (e.kind === 'fetch' && !e.imported) foot = '<button type="submit" class="primary">Übernehmen</button>';
+    if (e.kind === 'fetch' && !e.imported) foot = (SYNC ? '<button type="button" data-ed="syncskip">Überspringen</button>' : '') + '<button type="submit" class="primary">Übernehmen</button>';
   }
   return `<form id="ed-form" class="ed" novalidate>
-    <div class="row spread"><h2>${e.kind === 'test' ? 'Verbindung testen' : 'Umsätze abrufen'}: ${esc(i.name)}</h2><button type="button" class="icon" data-ed="close" aria-label="Schließen">✕</button></div>
+    <div class="row spread"><h2>${e.kind === 'test' ? 'Verbindung testen' : 'Umsätze abrufen'}: ${esc(i.name)}${SYNC ? ` <span class="muted">(${SYNC.total - SYNC.queue.length} von ${SYNC.total})</span>` : ''}</h2><button type="button" class="icon" data-ed="close" aria-label="Schließen">✕</button></div>
     ${body}
     <div class="row spread ed-foot"><span></span><div class="row"><button type="button" data-ed="close">${s && ['done', 'error'].includes(s.state) ? 'Schließen' : 'Abbrechen'}</button>${foot}</div></div>
   </form>`;
@@ -3874,7 +3882,70 @@ function fintsImport() {
   i.online.lastFetch = new Date().toISOString();
   save();
   e.imported = `Übernommen. ${lines.join('. ')}.${upgraded + merged ? ` ${upgraded + merged} Umbuchungen abgeglichen.` : ''}${ruled ? ` ${ruled} per Regel zugeordnet.` : ''}${ppLinked ? ` ${ppLinked} PayPal-Zahlungen verknüpft.` : ''}`;
+  const errs = r.accounts.filter(a => a.error && e.map[a.iban || a.number]).map(a => `${e.map[a.iban || a.number]}: ${a.error}`);
   showDialog(); render();
+  if (SYNC) syncLog(i.name, !errs.length, e.imported + (errs.length ? ' Fehler: ' + errs.join('; ') : ''));
+}
+
+/* ---------- Alle Online-Konten abrufen (Knopf in der Übersicht) ----------
+   Ruft die Institute mit FinTS-Zugang nacheinander im normalen Abrufdialog ab. Mit gespeicherter PIN startet
+   jeder Abruf von selbst, zugeordnete Konten werden direkt übernommen; Fehler, PIN- und TAN-Abfragen zeigt der Dialog. */
+let SYNC = null;
+const onlineInsts = () => Object.values(DB.institutes).filter(i => i.online && i.online.method === 'fints' && /^\d{8}$/.test(i.blz || '') && i.online.url && i.online.login)
+  .sort((a, b) => a.name.localeCompare(b.name, 'de'));
+function fmtWhen(iso) {
+  if (!iso) return 'noch nie';
+  const d = new Date(iso); if (isNaN(d)) return dDE(String(iso).slice(0, 10));
+  const loc = x => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
+  const day = loc(d), today = loc(new Date()), time = d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+  return day === today ? `heute, ${time}` : day === addDays(today, -1) ? `gestern, ${time}` : `${dDE(day)}, ${time}`;
+}
+function syncOverview() {
+  const list = onlineInsts();
+  if (!list.length || !Server.ok || !Server.info || !Server.info.fints) return '';
+  const times = list.map(i => i.online.lastFetch || '').sort(), oldest = times[0], ready = !!Server.info.productId;
+  return `<div class="panel sync-panel"><div class="row spread"><div><h2>Online-Konten</h2>
+      <p class="muted">${list.length === 1 ? 'Zuletzt abgerufen' : 'Ältester Abruf'}: <b>${esc(fmtWhen(oldest))}</b></p></div>
+      <button type="button" class="primary" id="sync-all" ${ready ? '' : 'disabled title="FinTS-Produkt-ID fehlt im Container"'}>⟳ Jetzt abrufen</button></div>
+    <div class="sync-list">${list.map(i => `<span class="chip" title="${esc(i.name)}: ${i.online.lastFetch ? 'zuletzt abgerufen ' + esc(fmtWhen(i.online.lastFetch)) : 'noch nie abgerufen'}${Vault.has(i) ? ', PIN gespeichert' : ''}">${esc(i.name)} · ${esc(fmtWhen(i.online.lastFetch))}${Vault.has(i) ? ' 🔒' : ''}</span>`).join('')}</div></div>`;
+}
+async function startSync() {
+  if (!Server.info || !Server.info.productId) return toast('Für den Abruf fehlt die FinTS-Produkt-ID im Container.');
+  const list = onlineInsts(); if (!list.length) return toast('Bei keiner Bank ist ein FinTS-Zugang eingerichtet.');
+  await Vault.load();
+  SYNC = { queue: list.map(i => i.id), total: list.length, log: [] };
+  syncNext();
+}
+function syncNext() {
+  if (!SYNC) return;
+  const id = SYNC.queue.shift();
+  if (!id) return syncFinish();
+  const i = DB.institutes[id];
+  if (!i) return syncNext();
+  Fints.stop();
+  openFints(id, 'fetch');
+  if (!ED || ED.mode !== 'fints') { syncLog(i.name, false, 'Abruf ließ sich nicht starten.'); return; }
+  if (Vault.has(i)) fintsSubmit();   // gespeicherte PIN: ohne Eingabe los
+}
+function syncLog(name, ok, text) {
+  if (!SYNC) return;
+  SYNC.log.push({ name, ok, text });
+  setTimeout(() => { if (SYNC) syncNext(); }, 900);
+}
+function syncFinish() {
+  const log = SYNC ? SYNC.log : [];
+  SYNC = null;
+  ED = { mode: 'syncsum', log };
+  showDialog(); render();
+}
+function syncSumForm() {
+  const log = ED.log, bad = log.filter(x => !x.ok).length;
+  return `<form id="ed-form" class="ed" novalidate>
+    <div class="row spread"><h2>Online-Konten abgerufen</h2><button type="button" class="icon" data-ed="close" aria-label="Schließen">✕</button></div>
+    ${log.length ? `<ul class="sync-sum">${log.map(x => `<li><b>${esc(x.name)}</b> <span class="${x.ok ? 'pos' : 'neg'}">${x.ok ? '✓' : '✕'}</span><br><span class="${x.ok ? 'muted' : 'neg'}">${esc(x.text)}</span></li>`).join('')}</ul>` : '<p class="muted">Nichts abgerufen.</p>'}
+    ${bad ? '<p class="muted">Nicht abgerufene Banken kannst du unter Konten &amp; Daten beim Institut einzeln abrufen.</p>' : ''}
+    <div class="row spread ed-foot"><span></span><button type="button" class="primary" data-ed="close">Fertig</button></div>
+  </form>`;
 }
 
 /* ---------- Eingangsordner (nur mit Server) ----------
@@ -4252,6 +4323,7 @@ Views.uebersicht = () => {
   return `
     <div class="row spread"><h1>Übersicht</h1>
       <label class="row">Jahr <select id="year">${ys.map(y => `<option ${y === UI.year ? 'selected' : ''}>${y}</option>`).join('')}</select></label></div>
+    ${syncOverview()}
     ${missingOpening ? `<div class="notice"><button type="button" class="x" data-dismiss-open="${esc(openKey)}" aria-label="Hinweis ausblenden" title="Ausblenden, bis sich etwas ändert">✕</button>Bei ${missingOpening === 1 ? 'einem Konto' : missingOpening + ' Konten'} fehlt der Anfangssaldo (${esc(openMiss.join(', '))}), daher stimmen die Kontostände noch nicht. <a href="#konten">Jetzt eintragen</a></div>` : ''}
     ${contractAlerts().sort((a, b) => a.i.daysLeft - b.i.daysLeft).map(({ c, i }) => `<div class="notice ${i.level === 'crit' ? 'crit' : ''}">Kündigungsfrist: <b>${esc(c.name)}</b> kündigen bis ${dDE(i.deadline)} (${i.daysLeft === 0 ? 'heute' : 'in ' + i.daysLeft + ' Tagen'}). <a href="#vertraege">Zu den Verträgen</a></div>`).join('')}
     <div class="kpis">
@@ -5537,9 +5609,9 @@ function onlineForm(i) {
         ${['', 'App-Freigabe (pushTAN, BestSign …)', 'chipTAN', 'photoTAN / QR-TAN', 'SMS-TAN'].map(v => `<option value="${esc(v)}" ${o.tan === v ? 'selected' : ''}>${v || 'Bitte wählen'}</option>`).join('')}</select></label>
       <label class="field"><span>Umsätze abrufen ab</span><input type="date" id="since-${id}" data-inst="${esc(i.id)}" data-field="online.since" value="${esc(o.since)}"></label>
       ${Server.ok ? `<div class="field wide row"><button type="button" data-fints="test" data-inst="${esc(i.id)}">Verbindung testen</button><button type="button" class="primary" data-fints="fetch" data-inst="${esc(i.id)}">Umsätze abrufen</button>
-        <span class="muted">${o.lastFetch ? `Zuletzt abgerufen am ${dDE(o.lastFetch.slice(0, 10))}. ` : ''}Die PIN wird bei jedem Abruf abgefragt und nie gespeichert. Deshalb gibt es keinen automatischen Abruf.</span></div>`
+        <span class="muted">${o.lastFetch ? `Zuletzt abgerufen: ${esc(fmtWhen(o.lastFetch))}. ` : ''}${Vault.has(i) ? 'Die PIN ist verschlüsselt gespeichert.' : 'Die PIN kann beim Abruf verschlüsselt gespeichert werden.'} Alle Banken auf einmal: Knopf „Jetzt abrufen“ in der Übersicht.</span></div>`
       : `<div class="field wide row"><button disabled title="Nur mit dem Kontor-Server">Verbindung testen</button>
-        <span class="muted">Der Abruf läuft über deinen Kontor-Server auf Unraid, weil Banken keinen direkten Zugriff aus dem Browser erlauben. Öffne die App über den Server, dann sind die Knöpfe aktiv. Die PIN wird nie gespeichert.</span></div>`}`
+        <span class="muted">Der Abruf läuft über deinen Kontor-Server auf Unraid, weil Banken keinen direkten Zugriff aus dem Browser erlauben. Öffne die App über den Server, dann sind die Knöpfe aktiv.</span></div>`}`
       : o.method === 'psd2' ? `<p class="muted field wide">Vorgemerkt. Ein Open-Banking-Dienst (z. B. GoCardless oder finAPI) wird in der Unraid-Version angebunden. Dafür ist ein eigenes Konto bei dem Dienst nötig, und die Umsätze laufen über dessen Server.</p>`
       : `<p class="muted field wide">Umsätze kommen per Datei-Import. Wähle FinTS, um den direkten Abruf vorzubereiten.</p>`}
     </div></details>`;
@@ -5970,14 +6042,15 @@ document.addEventListener('click', e => {
 $('#dlg').addEventListener('close', () => {
   // Das Ereignis kommt verzögert. Ist inzwischen schon der nächste Dialog offen (z. B. Konto → Kredit), bleibt dessen Zustand stehen.
   if ($('#dlg').open) return;
-  placeToast(); Fints.stop(); ED = null;
+  placeToast(); Fints.stop(); SYNC = null; ED = null;
 });
 
 function editorClick(t) {
   const a = t.dataset.ed;
   if (a === 'close') { if ((ED.mode === 'inst' || ED.mode === 'contract') && ED.back) { ED = ED.back; return showDialog(); } return closeDialog(); }
   if (ED.mode === 'fints') {
-    if (a === 'retry') { Object.assign(ED, { sess: null, doneSeen: false, imported: null, pinNoted: false }); showDialog(); }
+    if (a === 'retry') { Object.assign(ED, { sess: null, doneSeen: false, imported: null, pinNoted: false, autoTried: false }); showDialog(); }
+    else if (a === 'syncskip') { const s = ED.sess || {}; syncLog(DB.institutes[ED.inst].name, false, s.state === 'error' ? s.message : 'Übersprungen, kein Konto übernommen.'); }
     else if (a === 'typepin') { ED.typePin = true; showDialog(); }
     else if (a === 'forgetpin') { const i = DB.institutes[ED.inst]; Vault.forget(i).then(() => { if (ED && ED.mode === 'fints') { ED.typePin = false; showDialog(); } toast('Gespeicherte PIN gelöscht.'); }).catch(err => toast('Löschen ging nicht: ' + err.message)); }
     return;
@@ -6114,6 +6187,7 @@ document.addEventListener('click', e => {
   if (t.id === 'prof-btn') { ED = { mode: 'profiles' }; return showDialog(); }
   if (t.id === 'cash-quick' || t.dataset.cashquick) return openCash();
   if (t.id === 'cash-create') return createCashAcct();
+  if (t.id === 'sync-all') return startSync();
   if (t.id === 'cash-atmrule') return createAtmRule();
   if (t.id === 'ka-open-save') return saveCashOpening();
   if (t.id === 'drop-run') return Drop.run(true);

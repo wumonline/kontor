@@ -6,7 +6,7 @@ Verträge und Abos, Kredite, Depot mit aktuellen Kursen. Die Daten bleiben auf d
 ## Funktionen
 
 - **Import:** Quicken (QIF), CSV vieler Banken mit Duplikaterkennung und Saldoabgleich, Trade Republic (Cash-Konto und Depot getrennt), PayPal (eigenes Konto mit Händlern, Aufladungen werden mit der Abbuchung im Girokonto verknüpft)
-- **Online-Abruf per FinTS/HBCI** mit TAN-Freigabe (pushTAN, photoTAN, chipTAN manuell). Die PIN kann auf Wunsch gespeichert werden, verschlüsselt (AES-256-GCM) mit einem Schlüssel aus dem Kontor-Passwort, nie im Klartext.
+- **Online-Abruf per FinTS/HBCI** mit TAN-Freigabe (pushTAN, photoTAN, chipTAN manuell). Die PIN kann auf Wunsch gespeichert werden, verschlüsselt (AES-256-GCM) mit einem Schlüssel aus dem Kontor-Passwort, nie im Klartext. In der Übersicht ruft „Jetzt abrufen“ alle Banken nacheinander ab und zeigt, wann zuletzt abgerufen wurde.
 - **Profile** für getrennte Haushalte (z. B. die Konten der Eltern): Umschalten per Symbol oben, je Profil eigene Daten, Sicherungen, FinTS-Zugänge und Eingangsordner, auf Wunsch mit eigenem Passwort
 - **Bargeld und Kassenbuch:** schnelle Erfassung auch am Handy, Kassenbuch mit laufendem Bestand, Abhebungen am Automaten per Regel als Umbuchung ins Bargeld
 - **Umbuchungen** zwischen eigenen Konten, automatisch verknüpft und abgeglichen
