@@ -25,6 +25,8 @@ import xml.etree.ElementTree as ET
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
+import depot
+
 PRODUCT_ID = os.environ.get('FINTS_PRODUCT_ID', '').strip()
 WAIT_SECONDS = 300          # so lange wartet ein Abruf auf TAN oder Auswahl
 KEEP_SECONDS = 15 * 60      # danach wird eine Sitzung aufgeräumt
@@ -148,6 +150,9 @@ def start(body, state_dir, pin=None, on_ok=None, on_fail=None):
         raise ValueError('Unbekannter Modus.')
     cfg = {k: str(body.get(k) or '').strip() for k in ('blz', 'url', 'login', 'customer', 'mechanism', 'since')}
     cfg['gaps'] = [g for g in body.get('gaps') or [] if isinstance(g, dict)] if isinstance(body.get('gaps'), list) else []
+    # Depotbestand nur auf Wunsch: jede weitere Anfrage kann bei manchen Banken eine eigene TAN kosten
+    cfg['depot'] = body.get('depot') is True
+    cfg['depots'] = [str(d) for d in body['depots'] if isinstance(d, (str, int))][:20] if isinstance(body.get('depots'), list) else []
     pin = pin if pin is not None else str(body.get('pin') or '')
     if not re.fullmatch(r'\d{8}', cfg['blz']):
         raise ValueError('Die Bankleitzahl hat 8 Ziffern.')
@@ -431,6 +436,46 @@ def _open(s, client):
         _handle_tan(s, client, client.init_tan_response)
 
 
+def _depot_row(d):
+    return {'depot': True, 'iban': '', 'number': d['number'] + (f"/{d['sub']}" if d['sub'] and d['sub'].strip('0') else ''), 'bic': '',
+            'name': d['name'], 'balance': None, 'tx': [], 'error': None, 'holdings': None}
+
+
+def _fetch_depot(s, client, d, msgs):
+    """Bestand eines Depots holen. None, wenn die Nummer nur aus Kontor stammt und die Bank dazu nichts liefert."""
+    row = _depot_row(d)
+    for attempt in (1, 2):
+        n0 = len(msgs)
+        try:
+            s.step(f'Depotbestand {row["number"]} …')
+            text = _handle_tan(s, client, depot.request(client, d))
+            # Bei einer Ablehnung liefert python-fints nur eine leere Antwort. Sie darf nicht wie ein leeres Depot aussehen
+            if not text.strip() and any(m.startswith('9') for m in msgs[n0:]):
+                raise ValueError('Depotbestand nicht geliefert.')
+            row['holdings'], row['error'] = depot.parse(text), None
+            _flog.info('FinTS: Depotbestand mit %d Positionen, %d nicht lesbar', len(row['holdings']['pos']), row['holdings']['skipped'])
+            break
+        except (Cancelled, TimeoutError):
+            raise
+        except Exception as e:
+            new = msgs[n0:]
+            row['error'] = _friendly(e, new)
+            if attempt == 2 or d['guess'] or not _dialog_broken(e, new):
+                break
+            s.step('Die Bank hat die Sitzung beendet, verbinde neu …')
+            _close(client)
+            try:
+                _open(s, client)
+            except (Cancelled, TimeoutError):
+                raise
+            except Exception as e2:
+                row['error'] = _friendly(e2, msgs[n0:])
+                break
+    if d['guess'] and (row['error'] or not row['holdings']['pos']):
+        return None
+    return row
+
+
 def _close(client):
     try:
         client.__exit__(None, None, None)
@@ -541,8 +586,17 @@ def run(s, cfg, pin, state_dir):
                                 row['error'] = str(e2)   # Bank schweigt: schon geholte Konten behalten
                                 break
 
+            depots = []
+            if cfg['depot'] or s.mode == 'test':
+                try:
+                    depots = depot.find(client, cfg['depots'] if s.mode == 'fetch' else ())
+                except Exception as e:
+                    _flog.warning('Depots nicht erkannt: %s', type(e).__name__)
+            pure = {d['number'].lstrip('0') for d in depots if not d['umsatz']}   # ohne Umsätze: nicht als Konto abrufen
             far, late = date.today() - timedelta(days=90), []
             for acc in accounts:
+                if (getattr(acc, 'accountnumber', '') or '').lstrip('0') in pure:
+                    continue
                 row = {'iban': getattr(acc, 'iban', '') or '', 'number': getattr(acc, 'accountnumber', '') or '',
                        'bic': getattr(acc, 'bic', '') or '', 'balance': None, 'tx': [], 'error': None}
                 if s.mode == 'fetch':
@@ -561,6 +615,16 @@ def run(s, cfg, pin, state_dir):
                 raise
             except Exception as e:
                 _flog.warning('Abruf ab 90 Tagen abgebrochen: %s', type(e).__name__)
+            # Depots zuletzt: Lehnt die Bank das ab, sind Salden und Umsätze schon da
+            try:
+                for d in depots:
+                    row = _fetch_depot(s, client, d, msgs) if s.mode == 'fetch' else _depot_row(d)
+                    if row:
+                        result['accounts'].append(row)
+            except Cancelled:
+                raise
+            except Exception as e:
+                _flog.warning('Depotabruf abgebrochen: %s', type(e).__name__)
         finally:
             _close(client)
         # Zustand ohne PIN merken (System-ID, TAN-Verfahren), damit die Bank das Gerät wiedererkennt

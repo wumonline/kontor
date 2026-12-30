@@ -70,6 +70,10 @@ Abgelegte Kontoauszüge (PDF/CSV) sind nicht im Backup und müssen bei Bedarf ne
    bei den Konten die IBAN eintragen.
 4. **Umsätze abrufen**: holt Umsätze und Saldo. Schon vorhandene Buchungen werden übersprungen,
    der Saldo landet als „Stand laut Bank“ beim Konto.
+5. **Depot** (wenn die Bank es anbietet, z. B. ING): im Abrufdialog „Depotbestand mit abrufen“ anhaken und beim
+   ersten Mal das Depot wählen oder neu anlegen. Danach läuft es bei jedem Abruf mit. Die Bank liefert nur den
+   aktuellen Bestand: Kontor bucht neue Positionen als Anfangsbestand ein und gleicht Stückzahlen und Kurse an.
+   Käufe, Verkäufe und Dividenden stehen nicht darin.
 
 **Produkt-ID:** Banken verlangen seit 2019 eine bei der Deutschen Kreditwirtschaft registrierte
 Software-Kennung. Die Registrierung ist kostenlos (Antrag über die Website der Deutschen Kreditwirtschaft

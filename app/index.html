@@ -4266,7 +4266,8 @@ function holdingsState(st) {
 function holdPlan(st) {
   const h = st.hold, acct = h.acct === '__new' ? null : h.acct, have = acct ? depotPositions(acct) : [];
   // Nicht mehr in der Übersicht: ausbuchen, außer es gibt Buchungen oder einen Stand nach dem Stichtag
-  const gone = have.filter(x => x.open && x.held > 1e-9 && x.last <= h.date && !(x.fixDate > h.date) && !h.pos.some(p => p.isin === x.isin))
+  // und nur, wenn der Bestand vollständig lesbar war (h.partial kommt vom Online-Abruf)
+  const gone = h.partial ? [] : have.filter(x => x.open && x.held > 1e-9 && x.last <= h.date && !(x.fixDate > h.date) && !h.pos.some(p => p.isin === x.isin))
     .map(x => ({ act: 'gone', isin: x.isin, name: x.name, shares: 0, had: x.held, cost: 0, price: null, value: null }));
   return h.pos.map(p => {
     const cur = have.find(x => x.isin === p.isin);
@@ -4280,22 +4281,49 @@ function holdPlan(st) {
     return Object.assign({ act: 'fix', had: cur.held, newCost: cost }, p);
   }).concat(gone);
 }
+const HOLD_LABEL = { new: 'wird eingebucht', fix: 'Stückzahl angleichen', same: 'stimmt', gone: 'nicht mehr im Bestand, wird ausgebucht', newer: 'neuerer Stand vorhanden, bleibt' };
+const holdChip = (p, slim) => `<span class="chip ${p.act === 'same' ? 'ok' : p.act === 'fix' || p.act === 'gone' ? 'warn' : ''}">${slim && p.act === 'gone' ? 'wird ausgebucht' : slim && p.act === 'newer' ? 'neuerer Stand bleibt' : HOLD_LABEL[p.act]}</span>`;
+/* slim: im Abrufdialog steht die Aktion unter dem Namen, sonst ragt sie rechts heraus */
+const holdTable = (plan, slim) => `<div class="table-wrap"><table><thead><tr><th>Wertpapier</th><th class="r">Stück</th><th class="r">Einstand</th><th class="r">Kurs</th><th class="r">Kurswert</th>${slim ? '' : '<th>Aktion</th>'}</tr></thead><tbody>
+      ${plan.map(p => `<tr><td><b>${esc(p.name)}</b><span class="sub num">${esc(p.isin)}</span>${slim ? holdChip(p, true) : ''}</td><td class="r num">${fmtShares(p.shares)}${['fix', 'gone', 'newer'].includes(p.act) ? `<span class="sub">in der App ${fmtShares(p.had)}</span>` : ''}</td>
+        <td class="r num">${p.act === 'fix' && p.costUnknown ? `${p.newCost != null ? money(p.newCost) : '–'}<span class="sub warn-t">${slim ? 'gerechnet' : 'Einstand fehlt, aus dem bisherigen gerechnet'}</span>` : p.act === 'same' && p.costUnknown ? '–' : money(p.cost) + (p.costUnknown ? `<span class="sub warn-t">${slim ? 'aus Kurswert' : 'Einstand fehlt, Kurswert genommen'}</span>` : '')}</td><td class="r num">${p.price != null ? fmtPrice(p.price) : '–'}</td><td class="r num">${p.value != null ? money(p.value) : '–'}</td>
+        ${slim ? '' : `<td>${holdChip(p)}</td>`}</tr>`).join('')}
+    </tbody></table></div>`;
 function holdPanel() {
   const st = UI.csv, h = st.hold, plan = holdPlan(st);
   const accts = Object.values(DB.accounts).filter(a => !loanOfAcct(a.name)).sort((a, b) => a.name.localeCompare(b.name, 'de'));
-  const label = { new: 'wird eingebucht', fix: 'Stückzahl angleichen', same: 'stimmt', gone: 'fehlt in der Datei, wird ausgebucht', newer: 'neuerer Stand vorhanden, bleibt' };
   return `<div class="panel csvflow">
     <div class="row spread"><h2>Depotbestand importieren</h2><span class="chip ok">Depotübersicht erkannt</span></div>
     <p class="muted">Die Datei enthält den Bestand am ${dDE(h.date)}${h.number ? ` für Depot ${esc(h.number)}` : ''}, keine Käufe oder Verkäufe. Neue Positionen werden zum Einstandswert als Anfangsbestand eingebucht, das zählt nicht als Ausgabe.</p>
     <div class="form"><label class="field"><span>Depot in der App</span><select id="hold-acct">${accts.map(a => `<option value="${esc(a.name)}" ${a.name === h.acct ? 'selected' : ''}>${esc(a.name)} · ${esc(acctType(a.type))}</option>`).join('')}<option value="__new" ${h.acct === '__new' ? 'selected' : ''}>＋ Neues Depot anlegen</option></select></label>
       ${h.acct === '__new' ? `<label class="field"><span>Name des neuen Depots</span><input type="text" id="hold-name" value="${esc(h.newName)}"></label>` : ''}</div>
-    <div class="table-wrap"><table><thead><tr><th>Wertpapier</th><th class="r">Stück</th><th class="r">Einstand</th><th class="r">Kurs</th><th class="r">Kurswert</th><th>Aktion</th></tr></thead><tbody>
-      ${plan.map(p => `<tr><td><b>${esc(p.name)}</b><span class="sub num">${esc(p.isin)}</span></td><td class="r num">${fmtShares(p.shares)}${['fix', 'gone', 'newer'].includes(p.act) ? `<span class="sub">in der App ${fmtShares(p.had)}</span>` : ''}</td>
-        <td class="r num">${p.act === 'fix' && p.costUnknown ? `${p.newCost != null ? money(p.newCost) : '–'}<span class="sub warn-t">Einstand fehlt, aus dem bisherigen gerechnet</span>` : money(p.cost) + (p.costUnknown ? '<span class="sub warn-t">Einstand fehlt, Kurswert genommen</span>' : '')}</td><td class="r num">${p.price != null ? fmtPrice(p.price) : '–'}</td><td class="r num">${p.value != null ? money(p.value) : '–'}</td>
-        <td><span class="chip ${p.act === 'same' ? 'ok' : p.act === 'fix' || p.act === 'gone' ? 'warn' : ''}">${label[p.act]}</span></td></tr>`).join('')}
-    </tbody></table></div>
+    ${holdTable(plan)}
     <label class="row"><input type="checkbox" id="csv-archive" ${st.archive !== false ? 'checked' : ''}> <span>Datei beim Depot bei den Kontoauszügen ablegen</span></label>
     <div class="row"><button class="primary" id="hold-go">Übernehmen</button><button id="csv-cancel">Abbrechen</button></div></div>`;
+}
+/* Bestand einbuchen: neue Positionen, Stückzahlen und Kurse. h.src nennt die Quelle, wenn es keine Datei ist */
+function applyHold(h, acct, impId) {
+  const plan = holdPlan({ hold: Object.assign({}, h, { acct }) }), src = h.src || 'laut Depotübersicht', added = [];
+  let nFix = 0, nGone = 0;
+  DB.securities = DB.securities || {};
+  for (const p of plan) {
+    const s = DB.securities[p.isin] || (DB.securities[p.isin] = {}), at = p.priceDate || h.date;
+    if (!s.name) s.name = p.name;
+    if (p.act === 'new') {
+      const t = { id: ++DB.seq, imp: impId, key: `hold|${acct}|${p.isin}|${h.date}`, acct, date: h.date, amount: p.cost, payee: p.name,
+        memo: `Anfangsbestand ${fmtShares(p.shares)} Stück ${src}${p.costUnknown ? ', Einstand unbekannt (Kurswert)' : ''}`, number: '', cleared: '', category: '', cls: '',
+        transfer: acct, splits: [], tags: [], sec: { isin: p.isin, name: p.name, shares: p.shares, price: p.shares ? p.cost / 100 / p.shares : null } };
+      DB.tx.push(t); added.push(t);
+      if (s.fix && p.clear) delete s.fix[acct];
+    } else if (p.act === 'fix') { s.fix = s.fix || {}; s.fix[acct] = Object.assign({ n: p.shares, date: h.date }, p.newCost != null ? { cost: p.newCost } : {}); nFix++; }
+    else if (p.act === 'gone') { s.fix = s.fix || {}; s.fix[acct] = { n: 0, date: h.date, cost: 0 }; nGone++; }
+    // Kurs aus dem Bestand, wenn keiner da ist oder er älter ist
+    if (p.price != null && (!s.fetched || s.fetched.slice(0, 10) < at)) { s.quote = { price: p.price, currency: 'EUR', time: at + 'T12:00:00', market: p.market || src, changePct: null }; s.fetched = at + 'T12:00:00'; }
+  }
+  DB.tx.sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
+  const nNew = added.length, same = plan.length - nNew - nFix - nGone;
+  return { added, noCost: plan.filter(p => p.act === 'new' && p.costUnknown).length,
+    text: `${nNew} ${nNew === 1 ? 'Position' : 'Positionen'} eingebucht${nFix ? `, ${nFix} ${nFix === 1 ? 'Stückzahl' : 'Stückzahlen'} angeglichen` : ''}${nGone ? `, ${nGone} ausgebucht` : ''}, ${same} unverändert` };
 }
 async function commitHold(stArg, opts = {}) {
   const st = stArg || UI.csv, h = st && st.hold; if (!h) return;
@@ -4306,29 +4334,12 @@ async function commitHold(stArg, opts = {}) {
     DB.accounts[name] = { name, type: 'Port', opening: 0, desc: '', iban: '', number: h.number, inactive: false };
     ensureInstitutes(DB); acct = name;
   }
-  const plan = holdPlan(Object.assign({}, st, { hold: Object.assign({}, h, { acct }) })), impId = newImpId();
-  let nNew = 0, nFix = 0, nGone = 0;
-  DB.securities = DB.securities || {};
-  for (const p of plan) {
-    const s = DB.securities[p.isin] || (DB.securities[p.isin] = {});
-    if (!s.name) s.name = p.name;
-    if (p.act === 'new') {
-      DB.tx.push({ id: ++DB.seq, imp: impId, key: `hold|${acct}|${p.isin}|${h.date}`, acct, date: h.date, amount: p.cost, payee: p.name,
-        memo: `Anfangsbestand ${fmtShares(p.shares)} Stück laut Depotübersicht${p.costUnknown ? ', Einstand unbekannt (Kurswert)' : ''}`, number: '', cleared: '', category: '', cls: '',
-        transfer: acct, splits: [], tags: [], sec: { isin: p.isin, name: p.name, shares: p.shares, price: p.shares ? p.cost / 100 / p.shares : null } });
-      if (s.fix && p.clear) delete s.fix[acct];
-      nNew++;
-    } else if (p.act === 'fix') { s.fix = s.fix || {}; s.fix[acct] = Object.assign({ n: p.shares, date: h.date }, p.newCost != null ? { cost: p.newCost } : {}); nFix++; }
-    else if (p.act === 'gone') { s.fix = s.fix || {}; s.fix[acct] = { n: 0, date: h.date, cost: 0 }; nGone++; }
-    // Kurs aus der Datei, wenn keiner da ist oder er älter ist
-    if (p.price != null && (!s.fetched || s.fetched.slice(0, 10) < h.date)) { s.quote = { price: p.price, currency: 'EUR', time: h.date + 'T12:00:00', market: p.market || 'laut Depotübersicht', changePct: null }; s.fetched = h.date + 'T12:00:00'; }
-  }
-  DB.tx.sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
-  DB.imports.push({ id: impId, file: st.file, date: new Date().toISOString(), count: nNew });
+  const impId = newImpId(), res = applyHold(h, acct, impId);
+  DB.imports.push({ id: impId, file: st.file, date: new Date().toISOString(), count: res.added.length });
   save();
   await archiveImported(st, acct);
   if (UI.csv === st) UI.csv = null; save();
-  const msg = `Depotbestand „${acct}“ vom ${dDE(h.date)}: ${nNew} Positionen eingebucht${nFix ? `, ${nFix} Stückzahlen angeglichen` : ''}${nGone ? `, ${nGone} ausgebucht` : ''}, ${plan.length - nNew - nFix - nGone} unverändert.`;
+  const msg = `Depotbestand „${acct}“ vom ${dDE(h.date)}: ${res.text}.`;
   if (opts.auto) return msg;
   if (nextCsv()) { toast(msg + ' Weiter mit der nächsten Datei.', null, 9000); return; }
   location.hash = 'depot'; render(); toast(msg, null, 9000);
@@ -4726,7 +4737,22 @@ function openFints(instId, kind) {
   showDialog();
 }
 const ibanKey = s => String(s || '').replace(/\s/g, '').toUpperCase();
+/* Depotbestand (nur mit Haken im Abrufdialog, vorbelegt sobald die Bank in Kontor ein Depot hat). Depots haben keine IBAN,
+   zugeordnet wird über die Depotnummer; onlineNo merkt sich die der Bank, wenn beim Konto eine andere Nummer steht. */
+const instDepots = instId => Object.values(DB.accounts).filter(a => a.institute === instId && isDepot(a) && !a.inactive);
+const wantDepot = i => i.online.depot != null ? !!i.online.depot : instDepots(i.id).length > 0;
+const depotNo = s => String(s || '').replace(/[^\dA-Z]/gi, '').replace(/^0+/, '');
+function depotHold(acc) {
+  const h = acc.holdings; if (!h || !h.pos.length) return null;
+  return { date: h.date, number: acc.number, partial: h.skipped > 0, src: 'laut Bank (Online-Abruf)',
+    pos: h.pos.map(p => ({ isin: p.isin, name: p.name || p.isin, shares: p.shares, cost: p.cost ?? p.value ?? 0, costUnknown: p.cost == null, price: p.price, priceDate: isDay(p.priceDate) ? p.priceDate : '', value: p.value, market: '' })) };
+}
 function fintsAcctFor(acc) {
+  if (acc.depot) {
+    const no = depotNo(acc.number), all = Object.values(DB.accounts).filter(isDepot);
+    const d = all.find(a => a.onlineNo && depotNo(a.onlineNo) === no) || all.find(a => no.length >= 5 && depotNo(a.number) === no);
+    return d ? d.name : '';
+  }
   const iban = ibanKey(acc.iban), num = String(acc.number || '').replace(/^0+/, '');
   const a = Object.values(DB.accounts).find(a => iban && ibanKey(a.iban) === iban)
     || Object.values(DB.accounts).find(a => num.length >= 5 && String(a.number || '').replace(/\D/g, '').replace(/^0+/, '') === num);
@@ -4759,12 +4785,23 @@ function fintsResult() {
   const e = ED, r = e.sess.result;
   if (!r.accounts.length) return '<p>Die Bank hat keine Konten gemeldet.</p>';
   if (e.imported) return `<p class="pos">${esc(e.imported)}</p>`;
-  const opts = cur => `<option value="">nicht übernehmen</option>` + Object.values(DB.accounts).filter(a => !a.inactive || a.name === cur).sort((a, b) => a.name.localeCompare(b.name, 'de'))
+  const opts = (cur, depot) => `<option value="">nicht übernehmen</option>${depot ? `<option value="__new" ${cur === '__new' ? 'selected' : ''}>＋ Neues Depot anlegen</option>` : ''}` + Object.values(DB.accounts).filter(a => (!a.inactive || a.name === cur) && (!depot || isDepot(a))).sort((a, b) => a.name.localeCompare(b.name, 'de'))
     .map(a => `<option value="${esc(a.name)}" ${a.name === cur ? 'selected' : ''}>${esc(a.name)}</option>`).join('');
   if (e.kind === 'test') return `<p class="pos">Anmeldung hat geklappt. Die Bank meldet ${r.accounts.length} ${r.accounts.length === 1 ? 'Konto' : 'Konten'}:</p>
-    <ul>${r.accounts.map(a => { const m = e.map[a.iban || a.number]; return `<li><span class="num">${esc(fmtIban(a.iban) || a.number)}</span> · ${m ? `gehört zu „${esc(m)}“` : '<span class="muted">keinem Konto in der App zugeordnet (IBAN beim Konto eintragen)</span>'}</li>`; }).join('')}</ul>`;
+    <ul>${r.accounts.map(a => { const m = e.map[a.iban || a.number]; return `<li><span class="num">${a.depot ? 'Depot ' : ''}${esc(fmtIban(a.iban) || a.number)}</span> · ${m ? `gehört zu „${esc(m)}“` : `<span class="muted">${a.depot ? 'noch keinem Depot in der App zugeordnet. Das geht beim Abruf mit dem Haken „Depotbestand mit abrufen“' : 'keinem Konto in der App zugeordnet (IBAN beim Konto eintragen)'}</span>`}</li>`; }).join('')}</ul>`;
+  const plans = [];
+  const depotRow = a => {
+    const target = e.map[a.number], h = depotHold(a), plan = h && target ? holdPlan({ hold: Object.assign({}, h, { acct: target }) }) : null;
+    if (plan) plans.push([a, h, plan]);
+    const n = k => plan.filter(p => p.act === k).length, sub = plan ? [[n('new'), 'neu'], [n('fix'), 'angeglichen'], [n('gone'), 'ausgebucht']].filter(x => x[0]).map(x => x.join(' ')).join('<br>') || 'unverändert' : '';
+    return `<tr><td>Depot <span class="num">${esc(a.number)}</span>${a.name ? `<span class="sub">${esc(a.name)}</span>` : ''}${a.error ? `<span class="sub neg">${esc(a.error)}</span>` : ''}</td>
+        <td><select data-fimap="${esc(a.number)}" aria-label="Depot in der App" style="max-width:200px">${opts(target, true)}</select>${h && !target ? '<span class="sub warn-t">Bitte das Depot wählen oder neu anlegen</span>' : ''}</td>
+        <td class="r num">${h ? `${money(h.pos.reduce((s, p) => s + (p.value || 0), 0))}<span class="sub">Kurswert ${dDE(h.date)}</span>` : '–'}</td>
+        <td class="r">${h ? `${h.pos.length}<span class="sub">${sub || (h.pos.length === 1 ? 'Position' : 'Positionen')}</span>` : a.error ? '–' : 'kein Bestand'}</td></tr>`;
+  };
   return `<div class="table-wrap"><table><thead><tr><th>Konto bei der Bank</th><th>Übernehmen in</th><th class="r">Saldo</th><th class="r">Umsätze</th></tr></thead><tbody>
     ${r.accounts.map(a => {
+      if (a.depot) return depotRow(a);
       const k = a.iban || a.number, target = e.map[k], plan = target ? fetchedPlan(target, a.tx) : null;
       const fresh = plan ? plan.filter(x => !x.dup || x.dup === 'gen').length : 0;
       return `<tr><td class="num">${esc(fmtIban(a.iban) || a.number)}${a.error ? `<span class="sub neg">${esc(a.error)}</span>` : ''}</td>
@@ -4772,7 +4809,12 @@ function fintsResult() {
         <td class="r num">${a.balance ? `${money(a.balance.amount)}<span class="sub">${dDE(a.balance.date)}</span>` : '–'}</td>
         <td class="r">${a.tx.length}${plan ? `<span class="sub">${fresh} neu</span>` : ''}</td></tr>`;
     }).join('')}</tbody></table></div>
-    <p class="muted">Bereits vorhandene Buchungen (gleicher Betrag, Datum ±3 Tage) werden übersprungen. Der Saldo wird als „Stand laut Bank“ beim Konto eingetragen.</p>`;
+    <p class="muted">Bereits vorhandene Buchungen (gleicher Betrag, Datum ±3 Tage) werden übersprungen. Der Saldo wird als „Stand laut Bank“ beim Konto eingetragen.</p>
+    ${plans.map(([a, h, plan]) => `<details class="sub-panel" ${plan.some(p => p.act !== 'same') ? 'open' : ''}><summary>Bestand im Depot ${esc(a.number)} am ${dDE(h.date)}</summary>
+      ${h.partial ? '<p class="warn-t">Nicht alle Positionen der Bank ließen sich lesen. Kontor bucht deshalb nichts aus, was in der Liste fehlt.</p>' : ''}
+      ${holdTable(plan, true)}</details>`).join('')}
+    ${plans.length ? '<p class="muted">Die Bank liefert nur den aktuellen Bestand, keine Käufe, Verkäufe oder Dividenden. Neue Positionen werden als Anfangsbestand eingebucht, das zählt nicht als Ausgabe.</p>' : ''}
+    ${e.depot && !r.accounts.some(a => a.depot) ? '<p class="muted">Die Bank hat zu diesem Zugang kein Depot gemeldet, ein Depotbestand wurde nicht abgerufen.</p>' : ''}`;
 }
 function fintsForm() {
   const e = ED, i = DB.institutes[e.inst], s = e.sess;
@@ -4789,6 +4831,7 @@ function fintsForm() {
         : `<label class="field"><span>PIN für das Online-Banking</span><input type="password" id="fi-pin" autocomplete="off" autofocus></label>`}
       ${e.kind === 'fetch' ? `<label class="field"><span>Umsätze ab</span><input type="date" id="fi-since" value="${esc(e.suggest = i.online.lastFetch ? fintsSince(e.inst) : (i.online.since || fintsSince(e.inst)))}"></label>` : ''}</div>
       ${e.kind === 'fetch' ? fintsGaps(e.inst).map(a => [a, gapStart(a.fetchGap, e.suggest)]).filter(([, from]) => from !== e.suggest).map(([a, from]) => `<p class="muted">„${esc(a.name)}“ wird ab ${dDE(from)} abgerufen, weil dort Umsätze fehlen. Änderst du das Datum oben, gilt es für alle Konten.</p>`).join('') : ''}
+      ${e.kind === 'fetch' ? `<label class="row"><input type="checkbox" id="fi-depot" ${wantDepot(i) ? 'checked' : ''}> <span>Depotbestand mit abrufen, wenn die Bank ihn anbietet</span></label>` : ''}
       ${!saved && Vault.usable() ? `<label class="row"><input type="checkbox" id="fi-remember" ${e.remember ? 'checked' : ''}> <span>PIN verschlüsselt speichern, dann musst du sie nicht jedes Mal eingeben</span></label>` : ''}
       <p class="muted">${note}</p>`;
     foot = '<button type="submit" class="primary">Anmelden</button>';
@@ -4855,9 +4898,12 @@ async function fintsSubmit() {
       // Lücken aller Banken: Dasselbe Konto kann über zwei Zugänge erreichbar sein. Ein von Hand geändertes Datum gilt für alle Konten
       e.manual = since !== (e.suggest || fintsSince(e.inst));
       const gaps = e.kind === 'fetch' && !e.manual ? fintsGaps().map(a => Object.assign({}, a.fetchGap, { since: gapStart(a.fetchGap, e.since) })).sort((a, b) => a.since.localeCompare(b.since)) : [];
+      const box = $('#fi-depot'), depot = !!box && box.checked;
+      if (box && depot !== wantDepot(i)) { i.online.depot = depot; save(); }
+      e.depot = depot;
       e.remember = !useSaved && !!($('#fi-remember') || {}).checked;
       e.sess = { state: 'running', message: 'Verbinde mit der Bank …' }; showDialog();
-      return Fints.update(await Fints.call('start', { mode: e.kind, blz: i.blz, url: i.online.url, login: i.online.login, customer: i.online.customer, mechanism: i.online.mechanism || '', since, gaps, pin, useSaved, remember: e.remember }));
+      return Fints.update(await Fints.call('start', { mode: e.kind, blz: i.blz, url: i.online.url, login: i.online.login, customer: i.online.customer, mechanism: i.online.mechanism || '', since, gaps, depot, depots: depot ? instDepots(i.id).map(a => a.onlineNo || a.number).filter(Boolean) : [], pin, useSaved, remember: e.remember }));
     }
     if (s.state === 'choose') { const v = (document.querySelector('input[name="fi-mech"]:checked') || {}).value; return Fints.update(await Fints.call(s.id + '/answer', { mechanism: v, q: s.ask.q })); }
     if (s.state === 'medium') { const v = (document.querySelector('input[name="fi-medium"]:checked') || {}).value; return Fints.update(await Fints.call(s.id + '/answer', { medium: +v, q: s.ask.q })); }
@@ -4874,9 +4920,10 @@ async function fintsSubmit() {
   }
 }
 function fintsImport() {
-  const e = ED, r = e.sess.result, i = DB.institutes[e.inst], impId = newImpId(), added = [], lines = [], asked = [];
-  let upgraded = 0;
+  const e = ED, r = e.sess.result, i = DB.institutes[e.inst], impId = newImpId(), added = [], lines = [], asked = [], open = [];
+  let upgraded = 0, held = 0;
   for (const acc of r.accounts) {
+    if (acc.depot) continue;
     const target = e.map[acc.iban || acc.number]; if (!target || !DB.accounts[target]) continue;
     const a = DB.accounts[target]; let n = 0;
     // Ab wann der Server dieses Konto wirklich abgerufen hat, und ob es vorher schon einmal dabei war
@@ -4919,12 +4966,29 @@ function fintsImport() {
     const diff = acc.balance && acc.balance.amount != null ? acc.balance.amount - balance(target, acc.balance.date) : 0;
     lines.push(`${target}: ${n} neu${diff ? `, Abweichung zum Bankstand ${money(diff)}` : acc.balance ? ', Saldo stimmt' : ''}${gapNote}`);
   }
+  for (const acc of r.accounts.filter(a => a.depot)) {
+    let target = e.map[acc.number]; const h = depotHold(acc);
+    if (!target) { if (h) open.push(`Depot ${acc.number} ist noch keinem Depot in Kontor zugeordnet, dafür diese Bank einmal einzeln abrufen`); continue; }
+    if (acc.error || !h) { if (target !== '__new') lines.push(`${target}: ${acc.error ? 'Depotbestand nicht abgerufen' : 'Die Bank meldet keinen Bestand, nichts geändert'}`); continue; }
+    if (target === '__new') {
+      const base = (i.name + ' Depot').trim(); let k = 2;
+      for (target = base; DB.accounts[target]; k++) target = `${base} ${k}`;
+      DB.accounts[target] = { name: target, type: 'Port', opening: 0, desc: '', iban: '', number: acc.number, inactive: false, institute: i.id };
+      e.map[acc.number] = target;
+    }
+    if (!DB.accounts[target]) continue;
+    const a = DB.accounts[target], res = applyHold(h, target, impId);
+    if (!a.number) a.number = acc.number; else if (depotNo(a.number) !== depotNo(acc.number)) a.onlineNo = acc.number;
+    a.synced = true; held += res.added.length;
+    lines.push(`${target}: ${res.text}${res.noCost ? `. Bei ${res.noCost} neuen fehlt der Einstand, Kontor nimmt den Kurswert` : ''}${h.partial ? '. Nicht alle Positionen waren lesbar' : ''}`);
+  }
   if (!lines.length) return toast('Bitte mindestens ein Konto zum Übernehmen wählen.');
+  if (SYNC) lines.push(...open);
   const merged = dedupeTransfers(DB);
   const ruled = applyRules(added.filter(n => !n.transfer)).length;
   const ppLinked = ppRelink();
   DB.tx.sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
-  DB.imports.push({ id: impId, file: 'Online-Abruf ' + i.name, date: new Date().toISOString(), count: added.length, fetch: { inst: i.id, accts: asked } });
+  DB.imports.push({ id: impId, file: 'Online-Abruf ' + i.name, date: new Date().toISOString(), count: added.length + held, fetch: { inst: i.id, accts: asked } });
   i.online.lastFetch = new Date().toISOString();
   save();
   e.imported = `Übernommen. ${lines.join('. ')}.${upgraded + merged ? ` ${upgraded + merged} Umbuchungen abgeglichen.` : ''}${ruled ? ` ${ruled} per Regel zugeordnet.` : ''}${ppLinked ? ` ${ppLinked} PayPal-Zahlungen verknüpft.` : ''}`;
@@ -5377,8 +5441,9 @@ Views.uebersicht = () => {
   const kj = (kind, label) => `<a href="#buchungen" data-kindjump="${kind}" data-kindmonth="${esc(UI.year)}" title="Buchungen ${esc(label)} ${esc(UI.year)} anzeigen">${esc(label)} ${esc(UI.year)}</a>`;
   const rate = sumIn ? Math.round((sumIn - sumOut) / sumIn * 100) : 0;
   const unc = DB.tx.filter(t => act.has(t.acct) && isUncategorized(t)).length;
-  // Anfangssaldo fehlt nur, wenn weder ein Bankstand eingetragen noch das Konto gesperrt ist (0 € kann richtig sein)
-  const openMiss = accts.filter(a => !a.opening && !a.bank && !a.locked && DB.tx.some(t => t.acct === a.name)).map(a => a.name);
+  // Anfangssaldo fehlt nur, wenn weder ein Bankstand eingetragen noch das Konto gesperrt ist (0 € kann richtig sein).
+  // Depots mit übernommenem Bestand haben ihren Anfang schon als Buchung
+  const openMiss = accts.filter(a => !a.opening && !a.bank && !a.locked && DB.tx.some(t => t.acct === a.name) && !(isDepot(a) && DB.tx.some(t => t.acct === a.name && /^hold\|/.test(t.key || '')))).map(a => a.name);
   const openKey = openMiss.join('|'), openHidden = (() => { try { return localStorage.getItem('kontor-hinweis-anfangssaldo') === openKey; } catch (err) { return false; } })();
   const missingOpening = openHidden ? 0 : openMiss.length;
   return `
